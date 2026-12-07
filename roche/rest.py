@@ -127,16 +127,22 @@ class Client:
         self._opener = urllib.request.build_opener(_NoRedirect())
 
     def request(self, method: str, path: str, body=None, query: dict | None = None,
-                retries: int = 3):
+                retries: int = 3, files: list | None = None):
+        """``files``: [(filename, bytes, content_type)], sent as
+        multipart/form-data with ``body`` as payload_json."""
         url = self.base + path
         if query:
             url += "?" + urllib.parse.urlencode(query)
-        data = json.dumps(body).encode() if body is not None else None
+        content_type = "application/json"
+        if files:
+            data, content_type = encode_multipart(body or {}, files)
+        else:
+            data = json.dumps(body).encode() if body is not None else None
         for attempt in range(retries + 1):
             req = urllib.request.Request(url, data=data, method=method)
             req.add_header("User-Agent", USER_AGENT)
             if data is not None:
-                req.add_header("Content-Type", "application/json")
+                req.add_header("Content-Type", content_type)
             self.auth.apply(req)
             try:
                 with self._opener.open(req, timeout=self.timeout) as resp:
@@ -167,8 +173,32 @@ class Client:
     def get(self, path, **query):
         return self.request("GET", path, query=query or None)
 
-    def post(self, path, body=None):
-        return self.request("POST", path, body if body is not None else {})
+    def post(self, path, body=None, files=None):
+        return self.request("POST", path, body if body is not None else {}, files=files)
+
+
+def encode_multipart(payload: dict, files: list) -> tuple[bytes, str]:
+    """Discord's message upload: payload_json plus files[n] parts, with
+    ``attachments`` naming each file by its index."""
+    payload = dict(payload)
+    payload["attachments"] = [{"id": i, "filename": name}
+                              for i, (name, _, _) in enumerate(files)]
+    boundary = "roche-" + os.urandom(12).hex()
+    out = bytearray()
+
+    def part(headers: str, content: bytes) -> None:
+        out.extend(f"--{boundary}\r\n{headers}\r\n\r\n".encode())
+        out.extend(content)
+        out.extend(b"\r\n")
+
+    part('Content-Disposition: form-data; name="payload_json"\r\n'
+         "Content-Type: application/json", json.dumps(payload).encode())
+    for i, (name, content, ctype) in enumerate(files):
+        safe = name.replace('"', "_").replace("\r", "_").replace("\n", "_")
+        part(f'Content-Disposition: form-data; name="files[{i}]"; filename="{safe}"\r\n'
+             f"Content-Type: {ctype}", content)
+    out.extend(f"--{boundary}--\r\n".encode())
+    return bytes(out), f"multipart/form-data; boundary={boundary}"
 
 
 def scrub_secrets(text: str, token: str | None) -> str | None:

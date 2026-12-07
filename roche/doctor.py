@@ -8,7 +8,7 @@ import os
 import stat
 import time
 
-from roche import config, daemon, rest
+from roche import config, daemon, perms, rest
 from roche.store import Store
 
 MESSAGE_CONTENT_FLAGS = (1 << 18) | (1 << 19)
@@ -80,13 +80,44 @@ def run(cfg) -> int:
         if missing:
             problem(f"guild_ids lists servers the bot is not in: {', '.join(missing)}")
 
+    # Effective permissions: per server, then per trigger channel.
+    bot_id = str(me["id"])
+    servers = {}  # guild id -> (guild, member, base permissions)
+    watched = [g for g in guilds if not cfg["guild_ids"] or str(g["id"]) in cfg["guild_ids"]]
+    for g in watched[:10]:
+        gid = str(g["id"])
+        try:
+            guild = client.get(f"/guilds/{gid}")
+            member = client.get(f"/guilds/{gid}/members/{bot_id}")
+        except rest.DiscordError as e:
+            note(f"could not read the permissions in {g.get('name')} (HTTP {e.status})")
+            continue
+        base = perms.base_permissions(guild, member, bot_id)
+        servers[gid] = (guild, member, base)
+        lacking = perms.missing(base)
+        if lacking:
+            problem(f"in {g.get('name')} the bot's role lacks {', '.join(lacking)}: "
+                    "Server Settings > Roles > the bot's role, turn them on "
+                    "(or invite it again with the link from `roche connect`)")
+        else:
+            ok(f"in {g.get('name')} the bot may read, post and attach files")
+
     for cid in cfg["trigger_channel_ids"]:
         try:
             ch = client.get(f"/channels/{cid}")
-            ok(f"trigger channel #{ch.get('name')} is visible")
         except rest.DiscordError as e:
             problem(f"trigger channel {cid} is not visible to the bot (HTTP {e.status}): "
                     "give its role View Channel, Send Messages and Read Message History")
+            continue
+        gid = str(ch.get("guild_id") or "")
+        if gid in servers:
+            guild, member, base = servers[gid]
+            lacking = perms.missing(perms.channel_permissions(base, gid, member, bot_id, ch))
+            if lacking:
+                problem(f"in #{ch.get('name')} the bot lacks {', '.join(lacking)}: "
+                        "allow them for the bot's role in the channel's permissions")
+                continue
+        ok(f"trigger channel #{ch.get('name')} is visible")
 
     persona = cfg.persona_path()
     if not persona:

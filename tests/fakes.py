@@ -31,6 +31,7 @@ GUILD_ID = "900000000000000010"
 GENERAL = "900000000000000020"
 TRIGGER_CH = "900000000000000021"
 DM_CH = "900000000000000030"
+BOT_ROLE = "900000000000000040"
 # A made-up token, assembled at run time so secret scanners do not
 # mistake the source for a real one.
 TOKEN = ".".join(["MTIzNDU2Nzg5MDEy" + "MzQ1Njc4OQ", "GaB" + "cDe",
@@ -71,6 +72,11 @@ class FakeDiscord:
         self.token = TOKEN
         self.gateway_url = ""
         self.lock = threading.Lock()
+        # Permissions of @everyone and the bot's role, and channel overwrites.
+        self.everyone_perms = (1 << 10) | (1 << 11) | (1 << 16)
+        self.bot_role_perms = 1 << 15
+        self.overwrites: dict[str, list] = {}
+        self.forbid_status = None  # e.g. 403 to refuse uploads
 
     # helpers
     def add(self, m: dict) -> dict:
@@ -104,6 +110,12 @@ class FakeDiscord:
                 out.append({"id": cid, "name": name, "type": 0,
                             "last_message_id": msgs[-1]["id"] if msgs else None})
             return 200, out
+        if path == f"/guilds/{GUILD_ID}":
+            return 200, {"id": GUILD_ID, "name": "Home", "owner_id": OWNER_ID, "roles": [
+                {"id": GUILD_ID, "permissions": str(self.everyone_perms)},
+                {"id": BOT_ROLE, "permissions": str(self.bot_role_perms)}]}
+        if path == f"/guilds/{GUILD_ID}/members/{BOT_ID}":
+            return 200, {"user": {"id": BOT_ID}, "roles": [BOT_ROLE]}
         if path == f"/guilds/{GUILD_ID}/threads/active":
             return 200, {"threads": []}
         if path == "/users/@me/channels" and method == "POST":
@@ -122,6 +134,8 @@ class FakeDiscord:
                 msgs = msgs[-int(query.get("limit", 50)):]
             return 200, list(reversed(msgs))
         if m and method == "POST":
+            if self.forbid_status:
+                return self.forbid_status, {"message": "Missing Permissions", "code": 50013}
             sent = message(m[1], BOT_ID, body["content"], bot=True)
             self.add(sent)
             return 200, sent
@@ -130,8 +144,29 @@ class FakeDiscord:
         if re.fullmatch(r"/channels/\d+/messages/\d+/reactions/.+/@me", path):
             return 204, None
         if re.fullmatch(r"/channels/\d+", path):
-            return 200, {"id": path.split("/")[-1], "name": "roche", "type": 0}
+            cid = path.split("/")[-1]
+            return 200, {"id": cid, "name": "roche", "type": 0, "guild_id": GUILD_ID,
+                         "permission_overwrites": self.overwrites.get(cid, [])}
         return 404, {"message": "Unknown route"}
+
+
+def parse_multipart(ctype: str, raw: bytes):
+    """(payload_json, [{name, filename, content_type, content}])"""
+    from email.parser import BytesParser
+    from email.policy import HTTP
+
+    msg = BytesParser(policy=HTTP).parsebytes(
+        f"Content-Type: {ctype}\r\n\r\n".encode() + raw)
+    payload, files = None, []
+    for part in msg.iter_parts():
+        name = part.get_param("name", header="content-disposition")
+        content = part.get_payload(decode=True)
+        if name == "payload_json":
+            payload = json.loads(content)
+        else:
+            files.append({"name": name, "filename": part.get_filename(),
+                          "content_type": part.get_content_type(), "content": content})
+    return payload, files
 
 
 def start_rest(fake: FakeDiscord):
@@ -144,9 +179,15 @@ def start_rest(fake: FakeDiscord):
             path = u.path.removeprefix("/api/v10")
             query = dict(urllib.parse.parse_qsl(u.query))
             n = int(self.headers.get("Content-Length") or 0)
-            body = json.loads(self.rfile.read(n)) if n else None
+            raw = self.rfile.read(n) if n else b""
+            ctype = self.headers.get("Content-Type") or ""
+            files = []
+            if ctype.startswith("multipart/form-data"):
+                body, files = parse_multipart(ctype, raw)
+            else:
+                body = json.loads(raw) if raw else None
             fake.requests.append({"method": self.command, "path": path,
-                                  "query": query, "body": body})
+                                  "query": query, "body": body, "files": files})
             status, payload = fake.route(self.command, path, query, body,
                                          self.headers.get("Authorization"))
             raw = b"" if payload is None else json.dumps(payload).encode()

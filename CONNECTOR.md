@@ -51,6 +51,9 @@ roche typing <message_id>
 roche reply <message_id> - <<'EOF'
 <the reply>
 EOF
+roche reply <message_id> --file <image.png> [--file <more>] - <<'EOF'
+<the reply, may be empty>
+EOF
 roche react <message_id> <emoji>
 roche skip <message_id> "<reason>"
 roche queue
@@ -58,16 +61,20 @@ roche queue
 
 - `reply` only answers an open trigger from the queue, in its own channel, threaded under it, and only once. It pings users only, never roles, `@everyone` or `@here`.
 
+- `--file` (on `reply`, `post` and `dm`) attaches images, video, audio or PDF: up to 10 files of at most 10 MiB each, sent with the first message. Files in `~/.roche`, `~/.ssh`, `~/.config` and similar private folders, other file types and files containing the token are refused.
+
+- Sending files needs the Attach Files permission. A `403` comes with a `hint` naming the fix; `roche doctor` checks it for every server and trigger channel.
+
 ## Read and post as the bot (owner's requests)
 
 ```text
 roche guilds
 roche channels <guild_id>
 roche messages <channel_id> [limit]
-roche post <channel_id> [--reply-to <message_id>] - <<'EOF'
+roche post <channel_id> [--reply-to <message_id>] [--file <path>] - <<'EOF'
 <text>
 EOF
-roche dm <user_id> - <<'EOF'
+roche dm <user_id> [--file <path>] - <<'EOF'
 <text>
 EOF
 ```

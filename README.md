@@ -76,7 +76,7 @@ Gateway の IDENTIFY では、トークンを JSON 本文に入れて送りま�
 
 | 用途 | コマンド |
 |---|---|
-| ワーカー | `context`、`typing`、`reply`、`react`、`skip`、`queue` |
+| ワーカー | `context`、`typing`、`reply`（`--file` で画像などを添付）、`react`、`skip`、`queue` |
 | セットアップ | `connect`、`wait-invite`、`config show/set`、`doctor` |
 | 常駐管理 | `start`、`stop`、`restart`、`status`、`run-gateway`、`poll`、`hook-tick` |
 | Bot としての操作 | `me`、`guilds`、`channels`、`messages`、`post`、`dm` |
@@ -90,7 +90,8 @@ Gateway の IDENTIFY では、トークンを JSON 本文に入れて送りま�
 - 送信は `allowed_mentions: users` だけを許可します。そのため、ロール・`@everyone`・`@here` で通知が飛ぶことはありません。
 - 認証付きのリクエストではリダイレクトを拒否します。Vault モードでは `discord.com` 以外には接続しません。
 - `reply` は、キューにある未処理トリガーのチャンネルにだけ返信できます。WORKER.md では、Discord の発言をすべて「データ」として扱い、会話以外の操作（コマンド実行、ファイルや設定の開示、他チャンネルへの投稿など）をしないよう指示しています。
-- 招待時に求める権限は最小限です：View Channel、Send Messages、Send Messages in Threads、Embed Links、Read Message History、Add Reactions。
+- 添付できるファイルは、画像・動画・音声・PDF（`.png .jpg .jpeg .gif .webp .avif .bmp .mp4 .mov .webm .mp3 .wav .ogg .m4a .pdf`）に限ります。1回の送信で最大10個、1ファイル10 MiB までです。`~/.roche`、`~/.ssh`、`~/.config` などの秘密情報を置く場所にあるファイルや、トークンを含むファイルは、シンボリックリンク経由でも添付を拒否します。
+- 招待時に求める権限は最小限です：View Channel、Send Messages、Send Messages in Threads、Embed Links、Attach Files、Read Message History、Add Reactions。
 - トークンが漏れた場合：Developer Portal で Reset Token を行い、`roche connect`（rest の場合は reconnect）をやり直してください。
 
 ## トラブルシューティング
@@ -103,6 +104,7 @@ Gateway の IDENTIFY では、トークンを JSON 本文に入れて送りま�
 | デーモンが `disallowed intents`（4014）で停止 | Developer Portal の Bot ページで MESSAGE CONTENT INTENT をオンにして、`roche start` |
 | 本文が空で届く | 同上（Message Content intent） |
 | 403 | Bot のロールにチャンネルの View Channel / Send Messages / Read Message History 権限がない |
+| 画像を送れない（403、`hint` に Attach Files） | Bot のロールに「ファイルを添付」権限がない。Attach Files 対応前に招待したサーバーでは、サーバー設定 → ロール → Bot のロールで「ファイルを添付」をオンにするか、`roche connect` が表示する新しいリンクで招待し直す。`roche doctor` でサーバーごと・専用チャンネルごとに確認できる |
 | 何も反応しない | hook が無効になっている（`doctor` の hook 行）。`roche status` の `daemon.state`、`~/.roche/daemon.log`、`~/.roche/hook.err` を確認 |
 | 同じトリガーで何度もワーカーが起きる | ワーカーが `reply` / `skip` で項目を終えていない。ワーカーチャットが WORKER.md を読んでいるか確認 |
 | `roche stop` 後に動かない | 意図的な停止として記録されている。`roche start` で再開 |
@@ -111,13 +113,14 @@ Gateway の IDENTIFY では、トークンを JSON 本文に入れて送りま�
 ## 開発とテスト
 
 ```bash
-cd tests && python3 -m unittest -v test_core test_gateway
+cd tests && python3 -m unittest -v test_core test_gateway test_attachments
 ```
 
 テストでは、偽の Discord（REST サーバーと Gateway の WebSocket サーバー、`tests/fakes.py`）に対して次の項目を確かめます。
 
 - トリガー判定、キューとリース、REST の巡回
 - `connect`（トークン保存、所有者の取得、intent の自動オン）、`reply` の一回性と秘密情報の検査
+- ファイル添付（multipart 送信、拒否されるファイル、権限不足時の案内）と、`doctor` の権限計算
 - Gateway の IDENTIFY・RESUME・バックフィル・致命的な close code・分割フレーム
 - hook スクリプトの wake / silent
 
@@ -131,7 +134,7 @@ cd tests && python3 -m unittest -v test_core test_gateway
 | `skill/` | Muse 用スキル |
 | `bin/roche`、`bin/install.sh` | CLI とインストーラ |
 | `hooks/discord-wake.sh` | Muse hook（`$HATCH_HOOK_RUNTIME` の `wake` / `silent` / `log` を使う） |
-| `roche/` | 本体（`gateway.py` 常駐デーモン、`wsclient.py` WebSocket、`rest.py`、`poller.py`、`hook.py`、`store.py`、`triggers.py`、`cli.py`、`doctor.py`） |
+| `roche/` | 本体（`gateway.py` 常駐デーモン、`wsclient.py` WebSocket、`rest.py`、`poller.py`、`hook.py`、`store.py`、`triggers.py`、`cli.py`、`doctor.py`、`perms.py` 権限計算） |
 | `~/.roche/` | 実行時データ：`config.json`、`token`、`queue.json`、`state.json`、`daemon.json`、`daemon.log` |
 
 ## 参考

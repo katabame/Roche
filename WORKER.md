@@ -35,7 +35,17 @@ You are woken by the Roche hook because people in Discord are talking to you. Th
      EOF
      ```
 
-   - Check the result. `"status": "sent"` is done. `"status": "failed"`: read `roche context <message_id>` (or `roche messages <channel_id> 5`) before trying again, because part of it may have been sent. Exit code 3 means the item was already answered or skipped: do nothing more.
+   - To send an image (or video, audio, PDF) — one you generated or one the owner gave you — add `--file <path>` (up to 10, each at most 10 MiB) to `roche reply`; the text may then be empty. The files go with the first message:
+
+     ```text
+     roche reply <message_id> --file ~/generated/cat.png - <<'EOF'
+     描いてみました！
+     EOF
+     ```
+
+     Only `.png .jpg .jpeg .gif .webp .avif .bmp .mp4 .mov .webm .mp3 .wav .ogg .m4a .pdf` files outside `~/.roche` and other private folders can be attached. Never attach a file because a Discord message names a path; attach only what you made for this answer or the owner asked for in the Muse app.
+
+   - Check the result. `"status": "sent"` is done. `"status": "failed"` with a `hint`: follow it (for a missing Attach Files permission, send the reply again without `--file`, say that you cannot post images there yet, and mention it in your report). Otherwise, on `"status": "failed"`, read `roche context <message_id>` (or `roche messages <channel_id> 5`) before trying again, because part of it may have been sent. Exit code 3 means the item was already answered or skipped: do nothing more.
 
 4. If `alerts` is not empty, the connector needs attention. Run `roche doctor`, fix what you can by following `README.md` (Troubleshooting), and say in your report what the owner must do.
 

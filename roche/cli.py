@@ -3,7 +3,8 @@
 Worker commands, for answering what the hook handed out:
   context <message_id> [--limit N]   recent messages before a queued trigger
   typing  <message_id>               show "typing..." in its channel
-  reply   <message_id> [text|-]      answer it (text from stdin with - or none)
+  reply   <message_id> [text|-] [--file PATH]...
+                                     answer it (text from stdin with -), with files
   react   <message_id> <emoji>       add a reaction to it
   skip    <message_id> [reason]      deliberately leave it unanswered
   queue                              list the open triggers
@@ -20,7 +21,8 @@ Setup and operations:
 
 Raw Discord access (as the bot):
   me | guilds | channels <guild_id> | messages <channel_id> [limit]
-  post <channel_id> [text|-] [--reply-to MID] | dm <user_id> [text|-]
+  post <channel_id> [text|-] [--reply-to MID] [--file PATH]...
+  dm <user_id> [text|-] [--file PATH]...
 
 Never print, log or pass the bot token on a command line.
 """
@@ -33,6 +35,7 @@ import re
 import sys
 import time
 import urllib.parse
+from pathlib import Path
 
 from roche import __version__, config, daemon, rest
 from roche.store import Store
@@ -43,7 +46,20 @@ MESSAGE_CONTENT_LIMITED = 1 << 19
 EDITABLE_FLAGS = (1 << 13) | (1 << 15) | MESSAGE_CONTENT_LIMITED
 # View Channel, Send Messages, Send in Threads, Embed Links,
 # Read Message History, Add Reactions.
-INVITE_PERMISSIONS = (1 << 10) | (1 << 11) | (1 << 38) | (1 << 14) | (1 << 16) | (1 << 6)
+ATTACH_FILES = 1 << 15
+INVITE_PERMISSIONS = ((1 << 10) | (1 << 11) | (1 << 38) | (1 << 14) | ATTACH_FILES
+                      | (1 << 16) | (1 << 6))
+# Discord's upload limit for a bot in a server without boosts.
+MAX_FILE_BYTES = 10 * 1024 * 1024
+MAX_FILES = 10
+# Only media and documents a person would share; never keys, configs or code.
+ATTACH_EXTENSIONS = {
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".bmp",
+    ".mp4", ".mov", ".webm", ".mp3", ".wav", ".ogg", ".m4a", ".pdf",
+}
+# Places whose files must never leave the VM, whatever a message asks.
+PRIVATE_DIRS = (".roche", ".ssh", ".gnupg", ".config", ".aws", ".docker", ".kube",
+                ".netrc", ".git")
 ALLOWED_MENTIONS = {"parse": ["users"], "replied_user": True}
 
 
@@ -55,14 +71,62 @@ def out(obj) -> None:
     print(json.dumps(obj, ensure_ascii=False, indent=1))
 
 
-def read_text(arg: list[str] | None) -> str:
+def read_text(arg: list[str] | None, *, optional: bool = False) -> str:
+    """The message text from the arguments, or stdin for "-" (or no
+    arguments, unless ``optional``: a files-only message)."""
     text = " ".join(arg or [])
-    if not text or text == "-":
+    if text == "-" or (not text and not optional):
         text = sys.stdin.read()
     text = text.strip("\n")
     if not text.strip():
+        if optional:
+            return ""
         raise Usage("empty message")
     return text
+
+
+def load_files(paths: list[str] | None, token: str | None) -> list[tuple]:
+    """[(filename, bytes, content_type)] for --file, refusing anything that
+    is not plain media or that sits where secrets live."""
+    import mimetypes
+
+    paths = paths or []
+    if len(paths) > MAX_FILES:
+        raise Usage(f"at most {MAX_FILES} files per message")
+    private = [config.home().resolve()] + [
+        (Path.home() / d).resolve() for d in PRIVATE_DIRS]
+    files = []
+    for raw in paths:
+        path = Path(os.path.expanduser(raw)).resolve()
+        if not path.is_file():
+            raise Usage(f"{raw}: no such file")
+        if path.suffix.lower() not in ATTACH_EXTENSIONS:
+            raise Usage(f"{raw}: only images, video, audio and PDF can be attached "
+                        f"({', '.join(sorted(ATTACH_EXTENSIONS))})")
+        if any(path == d or path.is_relative_to(d) for d in private):
+            raise Usage(f"{raw}: files in {path.parent} are never attached")
+        size = path.stat().st_size
+        if size > MAX_FILE_BYTES:
+            raise Usage(f"{raw}: {size // 1024 // 1024} MiB is over Discord's "
+                        f"{MAX_FILE_BYTES // 1024 // 1024} MiB limit; make it smaller first")
+        content = path.read_bytes()
+        if token and (token.encode() in content or token[::-1].encode() in content):
+            raise Usage(f"{raw}: refused to send: it contains the bot token")
+        ctype = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+        files.append((path.name, content, ctype))
+    return files
+
+
+def _hint(e: rest.DiscordError) -> str | None:
+    code = e.body.get("code") if isinstance(e.body, dict) else None
+    if e.status == 403 and code == 50013:
+        return ("the bot lacks a permission here. To send files it needs Attach Files: "
+                "in Server Settings > Roles give the bot's role Attach Files (or allow it "
+                "in the channel's permissions), or invite it again with the link from "
+                "`roche connect`.")
+    if e.status == 413 or code == 40005:
+        return "the file is too large for this server; make it smaller"
+    return None
 
 
 def split_message(text: str, max_parts: int, limit: int = DISCORD_LIMIT) -> list[str]:
@@ -139,12 +203,15 @@ def cmd_typing(cfg, args):
     out({"status": "typing", "channel_id": item["channel_id"]})
 
 
-def _send_parts(cfg, client, channel_id, text, *, reply_to=None, nonce_base=None):
+def _send_parts(cfg, client, channel_id, text, *, reply_to=None, nonce_base=None,
+                files=None):
+    """Send ``text`` (split as needed); ``files`` go with the first message."""
     why = rest.scrub_secrets(text, getattr(client.auth, "token", None))
     if why:
         raise Usage(f"refused to send: {why}")
     sent = []
-    for i, part in enumerate(split_message(text, cfg["max_reply_parts"])):
+    parts = split_message(text, cfg["max_reply_parts"]) if text else [""]
+    for i, part in enumerate(parts):
         body = {"content": part, "allowed_mentions": dict(ALLOWED_MENTIONS)}
         if nonce_base:
             body["nonce"] = f"{nonce_base}{i}"[-25:]
@@ -153,9 +220,11 @@ def _send_parts(cfg, client, channel_id, text, *, reply_to=None, nonce_base=None
             body["message_reference"] = {"message_id": reply_to, "channel_id": channel_id,
                                          "fail_if_not_exists": False}
         try:
-            msg = client.post(f"/channels/{channel_id}/messages", body)
+            msg = client.post(f"/channels/{channel_id}/messages", body,
+                              files=files if i == 0 else None)
         except rest.DiscordError as e:
             e.sent = sent
+            e.hint = _hint(e)
             raise
         sent.append(str(msg["id"]))
     return sent
@@ -164,21 +233,27 @@ def _send_parts(cfg, client, channel_id, text, *, reply_to=None, nonce_base=None
 def cmd_reply(cfg, args):
     store = Store()
     item = queued(store, args.message_id)
-    text = read_text(args.text)
     client = client_for(cfg)
+    files = load_files(args.file, getattr(client.auth, "token", None))
+    text = read_text(args.text, optional=bool(files))
     try:
         sent = _send_parts(cfg, client, item["channel_id"], text,
-                           reply_to=item["message_id"], nonce_base=item["message_id"])
+                           reply_to=item["message_id"], nonce_base=item["message_id"],
+                           files=files)
     except rest.DiscordError as e:
         if getattr(e, "sent", None):
             with store.transaction() as tx:
                 tx.settle(item["message_id"])
-        out({"status": "failed", "error": str(e), "partly_sent": getattr(e, "sent", [])})
+        res = {"status": "failed", "error": str(e), "partly_sent": getattr(e, "sent", [])}
+        if getattr(e, "hint", None):
+            res["hint"] = e.hint
+        out(res)
         return 1
     with store.transaction() as tx:
         tx.settle(item["message_id"])
         tx.state["replies_sent"] = tx.state.get("replies_sent", 0) + 1
-    out({"status": "sent", "channel_id": item["channel_id"], "message_ids": sent})
+    out({"status": "sent", "channel_id": item["channel_id"], "message_ids": sent,
+         "files": [f[0] for f in files]})
     return 0
 
 
@@ -223,19 +298,24 @@ def cmd_messages(cfg, args):
 
 
 def cmd_post(cfg, args):
-    sent = _send_parts(cfg, client_for(cfg), args.channel_id, read_text(args.text),
-                       reply_to=args.reply_to)
+    client = client_for(cfg)
+    files = load_files(args.file, getattr(client.auth, "token", None))
+    sent = _send_parts(cfg, client, args.channel_id,
+                       read_text(args.text, optional=bool(files)),
+                       reply_to=args.reply_to, files=files)
     out({"status": "sent", "message_ids": sent})
 
 
 def cmd_dm(cfg, args):
     client = client_for(cfg)
+    files = load_files(args.file, getattr(client.auth, "token", None))
+    text = read_text(args.text, optional=bool(files))
     ch = client.post("/users/@me/channels", {"recipient_id": args.user_id})
     rec = (ch.get("recipients") or [{}])[0]
     with Store().transaction() as tx:
         tx.state["dm_channels"][str(ch["id"])] = {
             "user_id": args.user_id, "name": rec.get("global_name") or rec.get("username") or ""}
-    sent = _send_parts(cfg, client, ch["id"], read_text(args.text))
+    sent = _send_parts(cfg, client, ch["id"], text, files=files)
     out({"status": "sent", "channel_id": ch["id"], "message_ids": sent})
 
 
@@ -456,6 +536,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp = add("reply", cmd_reply, "answer a trigger")
     sp.add_argument("message_id")
     sp.add_argument("text", nargs="*")
+    sp.add_argument("--file", action="append", metavar="PATH",
+                    help="attach an image, video, audio or PDF file (repeatable)")
     sp = add("react", cmd_react, "react to a trigger")
     sp.add_argument("message_id")
     sp.add_argument("emoji")
@@ -472,10 +554,14 @@ def build_parser() -> argparse.ArgumentParser:
     sp = add("post", cmd_post, "post in a channel")
     sp.add_argument("channel_id")
     sp.add_argument("text", nargs="*")
+    sp.add_argument("--file", action="append", metavar="PATH",
+                    help="attach an image, video, audio or PDF file (repeatable)")
     sp.add_argument("--reply-to")
     sp = add("dm", cmd_dm, "DM a user")
     sp.add_argument("user_id")
     sp.add_argument("text", nargs="*")
+    sp.add_argument("--file", action="append", metavar="PATH",
+                    help="attach an image, video, audio or PDF file (repeatable)")
 
     sp = add("connect", cmd_connect, "check and store the token")
     sp.add_argument("--token-file", help="a file holding the pasted token (deleted after)")
@@ -517,5 +603,8 @@ def main(argv=None) -> int:
         print(f"auth error: {e}", file=sys.stderr)
         return 2
     except rest.DiscordError as e:
-        out({"status": "error", "http_status": e.status, "error": str(e), "body": e.body})
+        res = {"status": "error", "http_status": e.status, "error": str(e), "body": e.body}
+        if getattr(e, "hint", None):
+            res["hint"] = e.hint
+        out(res)
         return 1
