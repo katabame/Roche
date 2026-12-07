@@ -3,7 +3,7 @@
 Worker commands, for answering what the hook handed out:
   context <message_id> [--limit N]   recent messages before a queued trigger
   typing  <message_id>               show "typing..." in its channel
-  reply   <message_id> [text|-] [--file PATH]... [--react EMOJI]...
+  reply   <message_id> [text|-] [--file PATH]... [--react EMOJI]... [--presence TEXT]
                                      answer it (text from stdin with -), with files
   react   <message_id> <emoji>       add a reaction to it
   skip    <message_id> [reason]      deliberately leave it unanswered
@@ -19,6 +19,8 @@ Setup and operations:
   poll [--init]                      one REST pass (rest mode)
   hook-tick [--dry]                  what the Muse hook runs
   doctor                             check everything, with fixes
+  presence [TEXT] [--type T] [--status S] [--for 2h] [--clear-mood]
+                                     show / change the bot's status, no restart
   netcheck                           which network routes reach Discord
 
 Raw Discord access (as the bot):
@@ -34,10 +36,11 @@ import argparse
 import json
 import os
 import sys
+import re
 import time
 from pathlib import Path
 
-from roche import __version__, config, daemon, reactions, rest, triggers
+from roche import __version__, config, daemon, presence, reactions, rest, triggers
 from roche.store import Store
 
 DISCORD_LIMIT = 2000
@@ -220,6 +223,7 @@ def cmd_reply(cfg, args):
     store = Store()
     item = queued(store, args.message_id)
     client = client_for(cfg)
+    mood = _mood_request(cfg, args)
     emojis = args.react or []
     if emojis:
         _policy_allows_reactions(cfg)
@@ -260,6 +264,8 @@ def cmd_reply(cfg, args):
         res["reactions"] = reacted
         if refused:
             res["reactions_refused"] = refused
+    if mood:
+        res.update(_apply_mood(cfg, mood))
     out(res)
     return 0
 
@@ -457,9 +463,98 @@ def cmd_config(cfg, args):
         raise Usage("config set KEY VALUE")
     config.save(config.set_value(_raw_config(), args.key, args.value))
     out({"set": args.key, "value": config.load()[args.key.split(".")[0]]})
-    if cfg.mode == "gateway" and daemon.alive_pid():
+    live = args.key.split(".")[0] in LIVE_KEYS
+    if cfg.mode == "gateway" and daemon.alive_pid() and not live:
         print("NOTE: run `roche restart` so the daemon uses the new settings")
     return 0
+
+
+LIVE_KEYS = ("presence", "presence_schedule", "timezone", "presence_mood",
+             "presence_mood_minutes", "presence_mood_gap_minutes", "reactions")
+
+
+def _mood_request(cfg, args) -> dict | None:
+    """The worker's `--presence`, checked before anything is sent."""
+    text = getattr(args, "presence", None)
+    if text is None:
+        return None
+    if cfg.mode != "gateway":
+        raise Usage("the presence can only change in gateway mode")
+    if cfg["presence_mood"] == "never":
+        raise Usage("presence changes are turned off (`presence_mood: never`)")
+    p = {"activity": text, "type": args.presence_type or "custom",
+         "status": args.presence_status or presence.effective(cfg)[0]["status"]}
+    errors = presence.check_entry(p, "presence")
+    if errors:
+        raise Usage("; ".join(errors))
+    return p
+
+
+def _apply_mood(cfg, p: dict) -> dict:
+    gap = cfg["presence_mood_gap_minutes"] * 60
+    ago = time.time() - presence.last_mood_at()
+    if ago < gap:
+        return {"presence_skipped": f"changed {int(ago // 60)} min ago; "
+                                    f"wait {cfg['presence_mood_gap_minutes']} min between moods"}
+    mood = presence.set_mood(p, cfg["presence_mood_minutes"] * 60, by="worker")
+    return {"presence": presence.describe(mood),
+            "presence_until": time.strftime("%H:%M", time.localtime(mood["until"]))}
+
+
+def _duration(text: str) -> int:
+    m = re.fullmatch(r"(\d+)\s*([smhd]?)", text.strip())
+    if not m:
+        raise Usage(f"bad duration {text!r}: use 30m, 2h, 1d or seconds")
+    return int(m[1]) * {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}[m[2]]
+
+
+def cmd_presence(cfg, args):
+    """Show or change what the bot shows in the member list, without restart."""
+    changing = args.text or args.status or args.type
+    if args.clear_mood:
+        out({"mood": "cleared" if presence.clear_mood() else "none"})
+    elif changing:
+        current = presence.normalize(cfg["presence"])
+        new = {"activity": " ".join(args.text) if args.text else current["activity"],
+               "type": args.type or ("custom" if args.text else current["type"]),
+               "status": args.status or current["status"]}
+        errors = presence.check_entry(new, "presence")
+        if errors:
+            raise Usage("; ".join(errors))
+        if args.for_:
+            presence.set_mood(new, _duration(args.for_), by="user")
+        else:
+            raw = _raw_config()
+            raw["presence"] = new
+            config.save(raw)
+    cfg = config.load()
+    shown, source = presence.effective(cfg)
+    mood = presence.read_mood()
+    slot = presence.scheduled(cfg)
+    res = {"now": presence.describe(shown), "source": source,
+           "base": presence.describe(cfg["presence"]),
+           "mood": (f"{presence.describe(mood)} until "
+                    f"{time.strftime('%H:%M', time.localtime(mood['until']))} (by {mood['by']})"
+                    if mood else None),
+           "schedule_slot": f"{slot['from']}-{slot['to']}" if slot else None,
+           "local_time": presence.local_now(cfg).strftime("%H:%M %Z")}
+    sent = daemon.status().get("presence")
+    if cfg.mode != "gateway":
+        res["note"] = "rest mode cannot show a presence; it applies in gateway mode"
+    elif not daemon.alive_pid():
+        res["note"] = "the daemon is not running; it shows this once started"
+    elif sent:
+        res["daemon_shows"] = presence.describe(sent)
+        if changing or args.clear_mood:
+            res["note"] = f"the daemon applies it within ~{int(presence_delay())} s"
+    out(res)
+    return 0
+
+
+def presence_delay() -> float:
+    from roche import gateway
+
+    return gateway.PRESENCE_CHECK + gateway.PRESENCE_MIN_GAP
 
 
 def cmd_start(cfg, args):
@@ -699,9 +794,21 @@ def build_parser() -> argparse.ArgumentParser:
                     help="attach an image, video, audio or PDF file (repeatable)")
     sp.add_argument("--react", action="append", metavar="EMOJI",
                     help="also react to the trigger with this emoji (up to 3)")
+    sp.add_argument("--presence", metavar="TEXT",
+                    help="also change the bot's status to fit the mood (temporary)")
+    sp.add_argument("--presence-type", choices=list(presence.TYPES))
+    sp.add_argument("--presence-status", choices=presence.STATUSES)
     sp = add("react", cmd_react, "react to a trigger")
     sp.add_argument("message_id")
     sp.add_argument("emoji")
+    sp = add("presence", cmd_presence, "show or change the bot's status (no restart)")
+    sp.add_argument("text", nargs="*", help="the status text (\"\" clears it)")
+    sp.add_argument("--type", choices=list(presence.TYPES),
+                    help="custom (default), playing, listening, watching, competing")
+    sp.add_argument("--status", choices=presence.STATUSES)
+    sp.add_argument("--for", dest="for_", metavar="DURATION",
+                    help="only for a while (30m, 2h): a mood over the base and schedule")
+    sp.add_argument("--clear-mood", action="store_true", help="end the current mood")
     sp = add("skip", cmd_skip, "leave a trigger unanswered")
     sp.add_argument("message_id")
     sp.add_argument("reason", nargs="*")

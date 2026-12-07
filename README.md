@@ -90,6 +90,26 @@ Gateway の IDENTIFY では、トークンを JSON 本文に入れて送りま�
 
 言葉の要らない発言（お礼・「了解」・スタンプなど）には、`often` / `sometimes` のとき、リアクションだけで応えることもあります。質問には必ず言葉で答えます。リアクションには Add Reactions 権限が必要で、`roche doctor` で確認できます。
 
+## ステータス（プレゼンス）
+
+メンバー一覧に表示される Bot のステータスを、再起動なしで変えられます（gateway モードのみ）。表示は次の3段階で決まり、上にあるものが優先されます。
+
+| 優先 | 種類 | 内容 | 変え方 |
+|---|---|---|---|
+| 1 | 気分 | 一定時間だけのステータス。Muse が返信と同時に `--presence` で変えるか、`roche presence ... --for 2h` で設定する。時間が過ぎると自動で戻る | `presence_mood`（`often` / `sometimes` / `never`、既定 `sometimes`）、`presence_mood_minutes`（続く時間、既定120分）、`presence_mood_gap_minutes`（次の変更までの最短間隔、既定10分） |
+| 2 | 時間帯 | 時刻ごとのステータス。日付をまたぐ指定（23:00〜07:00）もできる。最初に当てはまったものを使う | `presence_schedule`、`timezone`（`""` で VM の現地時刻、`Asia/Tokyo` や `+09:00` も可） |
+| 3 | いつもの | 上のどれにも当てはまらないとき | `roche presence "テキスト" [--type ...] [--status ...]` |
+
+```bash
+roche presence                                      # 今の表示と、その出どころ
+roche presence "お庭でひなたぼっこ中" --status online
+roche presence "雨の音" --type listening --for 30m   # 種類: custom, playing, listening, watching, competing
+roche presence --clear-mood
+roche config set presence_schedule '[{"from":"23:00","to":"07:00","status":"idle","activity":"すやすや…"},{"from":"12:00","to":"13:00","activity":"お昼ごはん🍙"}]'
+```
+
+デーモンは数秒ごとに確認し、変わったときだけ Discord に送ります（連続した変更は15秒に1回まで）。Bot のカスタムステータスには、絵文字アイコンは付けられません（文中の絵文字は表示されます）。ステータスは全サーバーで公開されるため、Muse には DM の内容など私的なことを書かないよう WORKER.md で指示しています。
+
 ## トリガー規則
 
 | 種類 | 条件 | 設定 |
@@ -113,6 +133,7 @@ Gateway の IDENTIFY では、トークンを JSON 本文に入れて送りま�
 |---|---|
 | ワーカー | `context`、`typing`、`reply`（`--file` で画像などを添付、`--react` でリアクションも）、`react`、`skip`、`queue` |
 | セットアップ | `connect`、`wait-invite`、`config show/set`、`doctor`、`netcheck` |
+| ステータス | `presence`（表示・変更・一時的な気分・解除） |
 | 常駐管理 | `start`、`stop`、`restart`、`status`、`autostart install/remove/status`、`run-gateway`、`poll`、`hook-tick` |
 | Bot としての操作 | `me`、`guilds`、`channels`、`messages`、`post`、`dm` |
 
@@ -150,7 +171,7 @@ Gateway の IDENTIFY では、トークンを JSON 本文に入れて送りま�
 ## 開発とテスト
 
 ```bash
-cd tests && python3 -m unittest -v test_core test_gateway test_attachments test_speed test_autostart test_network test_reactions
+cd tests && python3 -m unittest -v test_core test_gateway test_attachments test_speed test_autostart test_network test_reactions test_presence
 ```
 
 テストでは、偽の Discord（REST サーバーと Gateway の WebSocket サーバー、`tests/fakes.py`）に対して次の項目を確かめます。
@@ -162,6 +183,7 @@ cd tests && python3 -m unittest -v test_core test_gateway test_attachments test_
 - VM 再起動への備え（起動理由の記録、再起動待ちのリセット、systemd サービスの登録と自己修復）
 - プロキシ（`~/.roche/env` の保存と読み戻し、WebSocket の CONNECT トンネル、プロキシ経由と直結の自動切り替え）
 - リアクション（👀 の自動付与と取り外し、`reply --react`、方針 `never` での拒否）
+- ステータス（日付をまたぐ時間帯、気分の期限と優先順位、`reply --presence` の間隔制限、デーモンによる即時反映）
 - Gateway の IDENTIFY・RESUME・バックフィル・致命的な close code・分割フレーム
 - hook スクリプトの wake / silent
 
@@ -175,7 +197,7 @@ cd tests && python3 -m unittest -v test_core test_gateway test_attachments test_
 | `skill/` | Muse 用スキル |
 | `bin/roche`、`bin/install.sh` | CLI とインストーラ |
 | `hooks/discord-wake.sh` | Muse hook（`$HATCH_HOOK_RUNTIME` の `wake` / `silent` / `log` を使う） |
-| `roche/` | 本体（`gateway.py` 常駐デーモン、`wsclient.py` WebSocket、`rest.py`、`poller.py`、`hook.py`、`store.py`、`triggers.py`、`cli.py`、`doctor.py`、`perms.py` 権限計算、`autostart.py` systemd 登録、`netenv.py` プロキシ、`reactions.py` リアクション） |
+| `roche/` | 本体（`gateway.py` 常駐デーモン、`wsclient.py` WebSocket、`rest.py`、`poller.py`、`hook.py`、`store.py`、`triggers.py`、`cli.py`、`doctor.py`、`perms.py` 権限計算、`autostart.py` systemd 登録、`netenv.py` プロキシ、`reactions.py` リアクション、`presence.py` ステータス） |
 | `~/.roche/` | 実行時データ：`config.json`、`token`、`queue.json`、`state.json`、`daemon.json`、`daemon.log` |
 
 ## 参考

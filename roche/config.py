@@ -48,8 +48,20 @@ DEFAULTS: dict = {
     "stale_seconds": 3600,
     # A reply is cut into at most this many Discord messages.
     "max_reply_parts": 4,
-    # gateway mode: how the bot shows in the member list.
-    "presence": {"status": "online", "activity": ""},
+    # gateway mode: how the bot shows in the member list (the base; see
+    # roche/presence.py). type: custom, playing, listening, watching, competing.
+    "presence": {"status": "online", "activity": "", "type": "custom"},
+    # Presence by time of day, e.g. {"from": "23:00", "to": "07:00",
+    # "status": "idle", "activity": "すやすや…"}; the first match wins.
+    "presence_schedule": [],
+    # For the schedule: "" = the VM's local time, or Asia/Tokyo, +09:00.
+    "timezone": "",
+    # How freely the worker changes the presence to fit its mood
+    # (often / sometimes / never), how long such a mood lasts, and the
+    # least time between two of them.
+    "presence_mood": "sometimes",
+    "presence_mood_minutes": 120,
+    "presence_mood_gap_minutes": 10,
     # Messages before each trigger handed to the worker as "history", so it
     # rarely needs `roche context` (0 turns it off).
     "history_size": 10,
@@ -176,11 +188,25 @@ def validate(cfg: dict) -> list[str]:
     for key in ("typing", "autostart", "ack_remove"):
         if not isinstance(cfg.get(key), bool):
             errors.append(f"{key} must be true or false")
-    pres = cfg.get("presence") or {}
-    if pres.get("status") not in PRESENCE_STATUSES:
-        errors.append(f"presence.status must be one of {PRESENCE_STATUSES}")
-    if not isinstance(pres.get("activity", ""), str):
-        errors.append("presence.activity must be a string")
+    from roche import presence
+
+    pres = cfg.get("presence")
+    if not isinstance(pres, dict):
+        errors.append("presence must be an object")
+    else:
+        errors += presence.check_entry(pres, "presence")
+    errors += presence.check_schedule(cfg.get("presence_schedule"))
+    if not isinstance(cfg.get("timezone"), str):
+        errors.append("timezone must be text")
+    else:
+        errors += presence.check_timezone(cfg["timezone"])
+    if cfg.get("presence_mood") not in presence.POLICIES:
+        errors.append("presence_mood must be one of often, sometimes, never")
+    for key, low, high in (("presence_mood_minutes", 1, 1440),
+                           ("presence_mood_gap_minutes", 0, 1440)):
+        val = cfg.get(key)
+        if not isinstance(val, int) or isinstance(val, bool) or not low <= val <= high:
+            errors.append(f"{key} must be an integer from {low} to {high}")
     return errors
 
 
@@ -244,7 +270,8 @@ def set_value(cfg: dict, dotted: str, raw: str) -> dict:
         value = [] if raw.strip() == "" else [s.strip() for s in str(raw).split(",") if s.strip()]
         value = [str(v) for v in value]
     elif isinstance(default, list):
-        value = [str(v) for v in value]
+        # id lists hold strings; lists of objects (presence_schedule) stay as they are
+        value = [v if isinstance(v, dict) else str(v) for v in value]
     elif isinstance(default, str) and not isinstance(value, str):
         value = str(raw)
     out = copy.deepcopy(cfg)

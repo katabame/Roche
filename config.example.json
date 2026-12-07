@@ -24,7 +24,8 @@
   "max_reply_parts": 4,
   "presence": {
     "status": "online",
-    "activity": ""
+    "activity": "",
+    "type": "custom"
   },
   "history_size": 10,
   "typing": true,
@@ -33,5 +34,10 @@
   "autostart": false,
   "ack_reaction": "👀",
   "ack_remove": false,
-  "reactions": "sometimes"
+  "reactions": "sometimes",
+  "presence_schedule": [],
+  "timezone": "",
+  "presence_mood": "sometimes",
+  "presence_mood_minutes": 120,
+  "presence_mood_gap_minutes": 10
 }

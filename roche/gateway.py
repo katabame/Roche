@@ -22,7 +22,7 @@ import random
 import signal
 import time
 
-from roche import config, netenv, reactions, rest, triggers
+from roche import config, netenv, presence, reactions, rest, triggers
 from roche.daemon import boot_id, status as daemon_status, vm_uptime
 from roche.store import Store
 from roche.wsclient import ConnectionClosed, HandshakeError, WebSocket
@@ -47,6 +47,8 @@ FATAL_CLOSE = {
 FRESH_SESSION_CLOSE = {4007, 4009}  # cannot resume; identify again
 TEXT_CHANNEL_TYPES = {0, 5, 10, 11, 12, 15}
 DEFAULT_GATEWAY = "wss://gateway.discord.gg"
+PRESENCE_CHECK = 3.0     # seconds between looks at mood / schedule / config
+PRESENCE_MIN_GAP = 15.0  # seconds between two presence updates
 _UNSET = object()
 BACKFILL_PAGES = 3
 
@@ -95,6 +97,7 @@ class Gateway:
         self.primed: set[str] = set()
         self._typing: dict[str, asyncio.Future] = {}
         self.route = _UNSET  # the proxy URL (or None: direct) that last worked
+        self.presence_sent: dict | None = None
 
     # -- lifecycle --------------------------------------------------------
     def stop(self) -> None:
@@ -189,6 +192,7 @@ class Gateway:
             else:
                 await ws.send(json.dumps({"op": 2, "d": self._identify()}))
             write_status(state="connecting", pid=os.getpid())
+            pres_task = asyncio.ensure_future(self._presence_loop(ws))
             while True:
                 recv_task = asyncio.ensure_future(ws.recv())
                 done, _ = await asyncio.wait({recv_task, stop_task, hb_task},
@@ -212,21 +216,45 @@ class Gateway:
             stop_task.cancel()
             if hb_task:
                 hb_task.cancel()
+            if "pres_task" in locals():
+                pres_task.cancel()
             if not ws.closed:
                 await ws.close(4000)  # not 1000: keep the session resumable
 
+    def _current_presence(self) -> tuple[dict, str]:
+        """The presence to show; the config is read again, so `roche presence`
+        and `roche config set` apply without a restart."""
+        try:
+            cfg = config.load()
+        except config.ConfigError:
+            cfg = self.cfg
+        return presence.effective(cfg)
+
     def _identify(self) -> dict:
-        pres = self.cfg["presence"]
-        activities = []
-        if pres.get("activity"):
-            activities = [{"name": "Custom Status", "type": 4, "state": pres["activity"]}]
+        pres, source = self._current_presence()
+        self.presence_sent = pres
+        write_status(presence={**pres, "source": source})
         return {
             "token": self.token,
             "intents": INTENTS,
             "properties": {"os": "linux", "browser": "roche", "device": "roche"},
-            "presence": {"since": None, "activities": activities,
-                         "status": pres["status"], "afk": False},
+            "presence": presence.payload(pres),
         }
+
+    async def _presence_loop(self, ws: WebSocket) -> None:
+        """Send a presence update when mood, schedule or config change it.
+        At most one update per PRESENCE_MIN_GAP seconds (Discord limits them)."""
+        last = 0.0
+        while True:
+            await asyncio.sleep(PRESENCE_CHECK)
+            pres, source = await asyncio.to_thread(self._current_presence)
+            if pres == self.presence_sent or time.monotonic() - last < PRESENCE_MIN_GAP:
+                continue
+            await ws.send(json.dumps({"op": 3, "d": presence.payload(pres)}))
+            last = time.monotonic()
+            self.presence_sent = pres
+            write_status(presence={**pres, "source": source})
+            log.info("presence: %s (%s)", presence.describe(pres), source)
 
     async def _heartbeat(self, ws: WebSocket, interval: float) -> None:
         await asyncio.sleep(interval * random.random())

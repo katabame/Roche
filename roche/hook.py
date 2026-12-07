@@ -69,6 +69,16 @@ def _gateway_alerts(hs: dict, now: float, dry: bool) -> list[str]:
     return alerts
 
 
+def _presence_now(cfg) -> str:
+    from roche import presence
+
+    try:
+        pres, source = presence.effective(cfg)
+    except Exception:  # noqa: BLE001 - never block a wake on this
+        return ""
+    return f"{presence.describe(pres)} ({source})"
+
+
 def _heal_autostart(hs: dict, boot: str, dry: bool) -> list[str]:
     """Keep the autostart service in shape, from the hook's environment:
     re-install a lost or outdated unit (once per boot and unit version),
@@ -201,6 +211,9 @@ def tick(*, dry: bool = False, now: float | None = None,
         # How freely to add reactions (often / sometimes / never).
         "reactions": cfg["reactions"],
         "ack_reaction": cfg["ack_reaction"],
+        # How freely to change the presence to fit the mood, and what shows now.
+        "presence_mood": cfg["presence_mood"] if cfg["mode"] == "gateway" else "never",
+        "presence_now": _presence_now(cfg),
         # Everything the worker needs, so it reads no file before replying.
         "persona": _read(cfg.persona_path(), PERSONA_LIMIT),
         "persona_file": cfg.persona_path(),
