@@ -100,7 +100,7 @@ def run(cfg) -> int:
                     "Server Settings > Roles > the bot's role, turn them on "
                     "(or invite it again with the link from `roche connect`)")
         else:
-            ok(f"in {g.get('name')} the bot may read, post and attach files")
+            ok(f"in {g.get('name')} the bot may read, post, react and attach files")
 
     for cid in cfg["trigger_channel_ids"]:
         try:

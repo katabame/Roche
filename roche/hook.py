@@ -198,6 +198,9 @@ def tick(*, dry: bool = False, now: float | None = None,
         "items": [{k: v for k, v in it.items() if k not in INTERNAL_FIELDS}
                   for it in items],
         "alerts": alerts,
+        # How freely to add reactions (often / sometimes / never).
+        "reactions": cfg["reactions"],
+        "ack_reaction": cfg["ack_reaction"],
         # Everything the worker needs, so it reads no file before replying.
         "persona": _read(cfg.persona_path(), PERSONA_LIMIT),
         "persona_file": cfg.persona_path(),

@@ -139,7 +139,7 @@ class AttachTest(RocheTestCase):
 class PermissionTest(unittest.TestCase):
     guild = {"id": GUILD_ID, "owner_id": "1", "roles": [
         {"id": GUILD_ID, "permissions": str(perms.VIEW_CHANNEL | perms.SEND_MESSAGES)},
-        {"id": BOT_ROLE, "permissions": str(perms.ATTACH_FILES)}]}
+        {"id": BOT_ROLE, "permissions": str(perms.ATTACH_FILES | perms.ADD_REACTIONS)}]}
     member = {"roles": [BOT_ROLE]}
 
     def test_base_and_overwrites(self):
@@ -171,7 +171,7 @@ class DoctorPermissionTest(RocheTestCase):
 
     def test_all_permissions(self):
         lines = self.doctor_lines()
-        self.assertIn("OK: in Home the bot may read, post and attach files", lines)
+        self.assertIn("OK: in Home the bot may read, post, react and attach files", lines)
         self.assertIn("OK: trigger channel #roche is visible", lines)
 
     def test_role_without_attach_files(self):

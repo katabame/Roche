@@ -80,6 +80,16 @@ Gateway の IDENTIFY では、トークンを JSON 本文に入れて送りま�
 
 `latency.worker` が大きい場合、残りの待ち時間はほぼ Muse のワーカー起動とモデルの応答時間です。Muse でワーカーチャットに速いモデルを選べるなら、それが次に効く対策です。
 
+## リアクション
+
+| 種類 | 内容 | 設定 |
+|---|---|---|
+| 受け付けの合図 | トリガーをキューに入れた瞬間に、デーモンが 👀 を付ける（rest モードでは巡回時）。Muse の判断は不要 | `ack_reaction`（既定 `👀`、`""` で無効）、`ack_remove`（`true` で返信・スキップ後に外す。既定は残す） |
+| 返信に添える | `roche reply <id> --react 🎉` で、返信と同じコマンドのまま、トリガーにリアクションも付ける（最大3つ）。返信の送信後に付けるので、返信は遅れない | — |
+| 方針 | ワーカーが自分でリアクションする頻度。`often`（ほとんどの返信に）、`sometimes`（自然なときだけ、目安は4回に1回）、`never`（付けない。CLI も拒否する） | `reactions`（既定 `sometimes`） |
+
+言葉の要らない発言（お礼・「了解」・スタンプなど）には、`often` / `sometimes` のとき、リアクションだけで応えることもあります。質問には必ず言葉で答えます。リアクションには Add Reactions 権限が必要で、`roche doctor` で確認できます。
+
 ## トリガー規則
 
 | 種類 | 条件 | 設定 |
@@ -101,7 +111,7 @@ Gateway の IDENTIFY では、トークンを JSON 本文に入れて送りま�
 
 | 用途 | コマンド |
 |---|---|
-| ワーカー | `context`、`typing`、`reply`（`--file` で画像などを添付）、`react`、`skip`、`queue` |
+| ワーカー | `context`、`typing`、`reply`（`--file` で画像などを添付、`--react` でリアクションも）、`react`、`skip`、`queue` |
 | セットアップ | `connect`、`wait-invite`、`config show/set`、`doctor`、`netcheck` |
 | 常駐管理 | `start`、`stop`、`restart`、`status`、`autostart install/remove/status`、`run-gateway`、`poll`、`hook-tick` |
 | Bot としての操作 | `me`、`guilds`、`channels`、`messages`、`post`、`dm` |
@@ -140,7 +150,7 @@ Gateway の IDENTIFY では、トークンを JSON 本文に入れて送りま�
 ## 開発とテスト
 
 ```bash
-cd tests && python3 -m unittest -v test_core test_gateway test_attachments test_speed test_autostart test_network
+cd tests && python3 -m unittest -v test_core test_gateway test_attachments test_speed test_autostart test_network test_reactions
 ```
 
 テストでは、偽の Discord（REST サーバーと Gateway の WebSocket サーバー、`tests/fakes.py`）に対して次の項目を確かめます。
@@ -151,6 +161,7 @@ cd tests && python3 -m unittest -v test_core test_gateway test_attachments test_
 - 高速化（history の収集と REST での補完、デーモンの入力中表示、hook の見張り、遅延の記録）
 - VM 再起動への備え（起動理由の記録、再起動待ちのリセット、systemd サービスの登録と自己修復）
 - プロキシ（`~/.roche/env` の保存と読み戻し、WebSocket の CONNECT トンネル、プロキシ経由と直結の自動切り替え）
+- リアクション（👀 の自動付与と取り外し、`reply --react`、方針 `never` での拒否）
 - Gateway の IDENTIFY・RESUME・バックフィル・致命的な close code・分割フレーム
 - hook スクリプトの wake / silent
 
@@ -164,7 +175,7 @@ cd tests && python3 -m unittest -v test_core test_gateway test_attachments test_
 | `skill/` | Muse 用スキル |
 | `bin/roche`、`bin/install.sh` | CLI とインストーラ |
 | `hooks/discord-wake.sh` | Muse hook（`$HATCH_HOOK_RUNTIME` の `wake` / `silent` / `log` を使う） |
-| `roche/` | 本体（`gateway.py` 常駐デーモン、`wsclient.py` WebSocket、`rest.py`、`poller.py`、`hook.py`、`store.py`、`triggers.py`、`cli.py`、`doctor.py`、`perms.py` 権限計算、`autostart.py` systemd 登録、`netenv.py` プロキシ） |
+| `roche/` | 本体（`gateway.py` 常駐デーモン、`wsclient.py` WebSocket、`rest.py`、`poller.py`、`hook.py`、`store.py`、`triggers.py`、`cli.py`、`doctor.py`、`perms.py` 権限計算、`autostart.py` systemd 登録、`netenv.py` プロキシ、`reactions.py` リアクション） |
 | `~/.roche/` | 実行時データ：`config.json`、`token`、`queue.json`、`state.json`、`daemon.json`、`daemon.log` |
 
 ## 参考

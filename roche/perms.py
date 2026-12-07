@@ -3,6 +3,7 @@
 overwrites (@everyone, then roles, then the member)."""
 from __future__ import annotations
 
+ADD_REACTIONS = 1 << 6
 ADMINISTRATOR = 1 << 3
 VIEW_CHANNEL = 1 << 10
 SEND_MESSAGES = 1 << 11
@@ -15,8 +16,9 @@ NAMES = {
     SEND_MESSAGES: "Send Messages",
     ATTACH_FILES: "Attach Files",
     READ_MESSAGE_HISTORY: "Read Message History",
+    ADD_REACTIONS: "Add Reactions",
 }
-NEEDED = (VIEW_CHANNEL, SEND_MESSAGES, ATTACH_FILES, READ_MESSAGE_HISTORY)
+NEEDED = (VIEW_CHANNEL, SEND_MESSAGES, ATTACH_FILES, READ_MESSAGE_HISTORY, ADD_REACTIONS)
 
 
 def base_permissions(guild: dict, member: dict, user_id: str) -> int:

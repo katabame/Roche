@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import time
 
-from roche import rest, triggers
+from roche import reactions, rest, triggers
 from roche.gateway import TEXT_CHANNEL_TYPES, fetch_after
 
 FORBIDDEN_RETRY = 3600
@@ -125,10 +125,12 @@ def poll(cfg, client: rest.Client, store, *, init: bool = False,
                         pass
                 return rows[-size:] if size else []
 
-            if triggers.ingest(store, cfg, bot_id, m, channel_name=label, guild_id=gid,
-                               is_dm=is_dm, parent_id=parent, now=now, history=history):
+            item = triggers.ingest(store, cfg, bot_id, m, channel_name=label, guild_id=gid,
+                                   is_dm=is_dm, parent_id=parent, now=now, history=history)
+            if item:
                 stats["queued"] += 1
                 queued_here = True
+                reactions.acknowledge(cfg, client, item)
         if queued_here and cfg["typing"]:
             try:
                 client.post(f"/channels/{cid}/typing")

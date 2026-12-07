@@ -22,7 +22,7 @@ import random
 import signal
 import time
 
-from roche import config, netenv, rest, triggers
+from roche import config, netenv, reactions, rest, triggers
 from roche.daemon import boot_id, status as daemon_status, vm_uptime
 from roche.store import Store
 from roche.wsclient import ConnectionClosed, HandshakeError, WebSocket
@@ -349,6 +349,13 @@ class Gateway:
         if item:
             log.info("queued %s %s in %s", item["kind"], item["message_id"], cid)
             self._start_typing(cid)
+            if self.cfg["ack_reaction"]:
+                self._spawn(self._ack(item))
+
+    async def _ack(self, item: dict) -> None:
+        err = await asyncio.to_thread(reactions.acknowledge, self.cfg, self.client, item)
+        if err:
+            log.info("%s on %s", err, item["message_id"])
 
     # -- typing while the worker drafts -----------------------------------
     def _start_typing(self, cid: str) -> None:

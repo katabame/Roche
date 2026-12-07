@@ -29,5 +29,9 @@
   "history_size": 10,
   "typing": true,
   "typing_max_seconds": 120,
-  "hook_wait_seconds": 4
+  "hook_wait_seconds": 4,
+  "autostart": false,
+  "ack_reaction": "👀",
+  "ack_remove": false,
+  "reactions": "sometimes"
 }

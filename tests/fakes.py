@@ -74,7 +74,7 @@ class FakeDiscord:
         self.lock = threading.Lock()
         # Permissions of @everyone and the bot's role, and channel overwrites.
         self.everyone_perms = (1 << 10) | (1 << 11) | (1 << 16)
-        self.bot_role_perms = 1 << 15
+        self.bot_role_perms = (1 << 15) | (1 << 6)  # Attach Files, Add Reactions
         self.overwrites: dict[str, list] = {}
         self.forbid_status = None  # e.g. 403 to refuse uploads
 

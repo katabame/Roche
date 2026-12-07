@@ -57,6 +57,9 @@ EOF
 roche reply <message_id> --file <image.png> [--file <more>] - <<'EOF'
 <the reply, may be empty>
 EOF
+roche reply <message_id> --react 🎉 - <<'EOF'
+<the reply, with a reaction on the trigger (up to 3 --react)>
+EOF
 roche react <message_id> <emoji>
 roche skip <message_id> "<reason>"
 roche queue
@@ -95,6 +98,9 @@ roche config set triggers.dm owners        # owners | all | off
 roche config set persona_file ~/.roche/persona.md
 roche config set history_size 10           # messages before each trigger (0-50)
 roche config set typing false              # no automatic "typing..."
+roche config set ack_reaction 👀           # reaction on every trigger at once ("" = off)
+roche config set ack_remove true           # take it away once answered
+roche config set reactions sometimes       # the worker's own: often | sometimes | never
 roche restart                              # gateway mode: apply the change
 ```
 

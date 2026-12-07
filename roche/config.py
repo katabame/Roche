@@ -64,6 +64,12 @@ DEFAULTS: dict = {
     # gateway mode: a systemd service starts the daemon at VM boot
     # (set by `roche autostart install`; the hook re-installs a lost unit).
     "autostart": False,
+    # Put this reaction on a trigger the moment it is queued ("" = off),
+    # and take it away once the trigger is answered or skipped if asked.
+    "ack_reaction": "👀",
+    "ack_remove": False,
+    # How freely the worker adds its own reactions: often, sometimes, never.
+    "reactions": "sometimes",
 }
 
 MODES = ("gateway", "rest")
@@ -163,7 +169,11 @@ def validate(cfg: dict) -> list[str]:
         val = cfg.get(key)
         if not isinstance(val, int) or isinstance(val, bool) or not low <= val <= high:
             errors.append(f"{key} must be an integer from {low} to {high}")
-    for key in ("typing", "autostart"):
+    if not isinstance(cfg.get("ack_reaction"), str) or len(cfg.get("ack_reaction", "")) > 64:
+        errors.append("ack_reaction must be an emoji (or empty)")
+    if cfg.get("reactions") not in ("often", "sometimes", "never"):
+        errors.append("reactions must be one of often, sometimes, never")
+    for key in ("typing", "autostart", "ack_remove"):
         if not isinstance(cfg.get(key), bool):
             errors.append(f"{key} must be true or false")
     pres = cfg.get("presence") or {}

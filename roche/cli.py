@@ -3,7 +3,7 @@
 Worker commands, for answering what the hook handed out:
   context <message_id> [--limit N]   recent messages before a queued trigger
   typing  <message_id>               show "typing..." in its channel
-  reply   <message_id> [text|-] [--file PATH]...
+  reply   <message_id> [text|-] [--file PATH]... [--react EMOJI]...
                                      answer it (text from stdin with -), with files
   react   <message_id> <emoji>       add a reaction to it
   skip    <message_id> [reason]      deliberately leave it unanswered
@@ -33,13 +33,11 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import re
 import sys
 import time
-import urllib.parse
 from pathlib import Path
 
-from roche import __version__, config, daemon, rest, triggers
+from roche import __version__, config, daemon, reactions, rest, triggers
 from roche.store import Store
 
 DISCORD_LIMIT = 2000
@@ -222,6 +220,11 @@ def cmd_reply(cfg, args):
     store = Store()
     item = queued(store, args.message_id)
     client = client_for(cfg)
+    emojis = args.react or []
+    if emojis:
+        _policy_allows_reactions(cfg)
+        if len(emojis) > reactions.MAX_PER_REPLY:
+            raise Usage(f"at most {reactions.MAX_PER_REPLY} reactions per reply")
     files = load_files(args.file, getattr(client.auth, "token", None))
     text = read_text(args.text, optional=bool(files))
     try:
@@ -242,21 +245,34 @@ def cmd_reply(cfg, args):
         tx.record_latency(current, time.time())
         tx.settle(item["message_id"])
         tx.state["replies_sent"] = tx.state.get("replies_sent", 0) + 1
-    out({"status": "sent", "channel_id": item["channel_id"], "message_ids": sent,
-         "files": [f[0] for f in files]})
+    # After the reply, so reactions never slow it down.
+    reacted, refused = [], []
+    for e in emojis:
+        try:
+            reactions.add(client, item["channel_id"], item["message_id"], e)
+            reacted.append(e)
+        except rest.DiscordError as err:
+            refused.append(f"{e}: HTTP {err.status}")
+    reactions.unacknowledge(cfg, client, item)
+    res = {"status": "sent", "channel_id": item["channel_id"], "message_ids": sent,
+           "files": [f[0] for f in files]}
+    if emojis:
+        res["reactions"] = reacted
+        if refused:
+            res["reactions_refused"] = refused
+    out(res)
     return 0
 
 
+def _policy_allows_reactions(cfg) -> None:
+    if cfg["reactions"] == "never":
+        raise Usage("reactions are turned off (`reactions: never`); answer in words")
+
+
 def cmd_react(cfg, args):
+    _policy_allows_reactions(cfg)
     item = queued(Store(), args.message_id)
-    e = args.emoji.strip()
-    custom = re.fullmatch(r"<a?:(\w+):(\d+)>", e)
-    if custom:
-        e = f"{custom[1]}:{custom[2]}"
-    emoji = urllib.parse.quote(e, safe=":")
-    client_for(cfg).request(
-        "PUT", f"/channels/{item['channel_id']}/messages/{item['message_id']}"
-               f"/reactions/{emoji}/@me")
+    reactions.add(client_for(cfg), item["channel_id"], item["message_id"], args.emoji)
     out({"status": "reacted", "emoji": args.emoji})
 
 
@@ -264,6 +280,8 @@ def cmd_skip(cfg, args):
     store = Store()
     with store.transaction() as tx:
         item = tx.settle(args.message_id)
+    if item:
+        reactions.unacknowledge(cfg, client_for(cfg), item)
     out({"status": "skipped" if item else "not-queued", "message_id": args.message_id,
          "reason": " ".join(args.reason or [])})
 
@@ -673,6 +691,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("text", nargs="*")
     sp.add_argument("--file", action="append", metavar="PATH",
                     help="attach an image, video, audio or PDF file (repeatable)")
+    sp.add_argument("--react", action="append", metavar="EMOJI",
+                    help="also react to the trigger with this emoji (up to 3)")
     sp = add("react", cmd_react, "react to a trigger")
     sp.add_argument("message_id")
     sp.add_argument("emoji")
