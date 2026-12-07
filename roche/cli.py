@@ -19,6 +19,7 @@ Setup and operations:
   poll [--init]                      one REST pass (rest mode)
   hook-tick [--dry]                  what the Muse hook runs
   doctor                             check everything, with fixes
+  netcheck                           which network routes reach Discord
 
 Raw Discord access (as the bot):
   me | guilds | channels <guild_id> | messages <channel_id> [limit]
@@ -490,7 +491,70 @@ def cmd_autostart(cfg, args):
     st = daemon.wait_new(old, args.wait)
     out({"autostart": "installed", **autostart.state(), "daemon": st.get("state"),
          "pid": st.get("pid")})
-    return 0 if st.get("state") == "ready" else 1
+    if st.get("state") != "ready":
+        print("NOTE: the daemon is not connected yet under systemd. Run `roche netcheck` "
+              "and read ~/.roche/daemon.log; `roche autostart remove` and `roche restart` "
+              "bring back the previous way at once.")
+        return 1
+    return 0
+
+
+def cmd_netcheck(cfg, args):
+    """Which routes reach Discord: REST and the Gateway, through the
+    environment's proxy and directly. Sends no token."""
+    import asyncio
+    import json as _json
+    import urllib.request
+
+    from roche import netenv
+    from roche.wsclient import WebSocket
+
+    results = []
+    env = netenv.snapshot()
+    saved = netenv.read_env_file()
+    print("environment: " + (", ".join(f"{k}={netenv.mask(v) if 'PROXY' in k.upper() and 'NO_' not in k.upper() else v}"
+                                       for k, v in sorted(env.items())) or "no proxy settings"))
+    print(f"saved for systemd ({netenv.env_path()}): "
+          + ("same as this shell" if saved == env else
+             ("missing" if not saved else "DIFFERENT from this shell")))
+
+    def rest_try(proxy):
+        handler = urllib.request.ProxyHandler({"https": proxy} if proxy else {})
+        opener = urllib.request.build_opener(handler)
+        req = urllib.request.Request(rest.API_BASE + "/gateway",
+                                     headers={"User-Agent": rest.USER_AGENT})
+        with opener.open(req, timeout=15) as r:
+            return _json.loads(r.read())["url"]
+
+    async def ws_try(url, proxy):
+        ws = await WebSocket.connect(url + "/?v=10&encoding=json", proxy=proxy, timeout=15)
+        try:
+            hello = _json.loads(await asyncio.wait_for(ws.recv(), 15))
+            return f"HELLO op {hello.get('op')}"
+        finally:
+            await ws.close(1000)
+
+    proxy_rest = netenv.proxy_for("discord.com")
+    proxy_gw = netenv.proxy_for("gateway.discord.gg")
+    gw_url = "wss://gateway.discord.gg"
+    for label, proxy in (("proxy", proxy_rest), ("direct", None)):
+        if label == "proxy" and not proxy:
+            continue
+        try:
+            gw_url = rest_try(proxy) or gw_url
+            results.append(("REST discord.com", label, True, "ok"))
+        except Exception as e:  # noqa: BLE001 - report every failure
+            results.append(("REST discord.com", label, False, str(e)[:160]))
+    for label, proxy in (("proxy", proxy_gw), ("direct", None)):
+        if label == "proxy" and not proxy:
+            continue
+        try:
+            results.append(("Gateway websocket", label, True, asyncio.run(ws_try(gw_url, proxy))))
+        except Exception as e:  # noqa: BLE001
+            results.append(("Gateway websocket", label, False, str(e)[:160]))
+    for what, route, good, detail in results:
+        print(f"{'OK' if good else 'FAIL'}: {what} via {route}: {detail}")
+    return 0 if any(r[2] for r in results if r[0].startswith("Gateway")) else 1
 
 
 def cmd_stop(cfg, args):
@@ -657,6 +721,7 @@ def build_parser() -> argparse.ArgumentParser:
     add("poll", cmd_poll, "one REST polling pass").add_argument("--init", action="store_true")
     add("hook-tick", cmd_hook_tick, "the Muse hook's work").add_argument("--dry", action="store_true")
     add("doctor", cmd_doctor, "check the setup")
+    add("netcheck", cmd_netcheck, "test the network routes to Discord (no token sent)")
     return p
 
 

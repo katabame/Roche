@@ -102,7 +102,7 @@ Gateway の IDENTIFY では、トークンを JSON 本文に入れて送りま�
 | 用途 | コマンド |
 |---|---|
 | ワーカー | `context`、`typing`、`reply`（`--file` で画像などを添付）、`react`、`skip`、`queue` |
-| セットアップ | `connect`、`wait-invite`、`config show/set`、`doctor` |
+| セットアップ | `connect`、`wait-invite`、`config show/set`、`doctor`、`netcheck` |
 | 常駐管理 | `start`、`stop`、`restart`、`status`、`autostart install/remove/status`、`run-gateway`、`poll`、`hook-tick` |
 | Bot としての操作 | `me`、`guilds`、`channels`、`messages`、`post`、`dm` |
 
@@ -133,13 +133,14 @@ Gateway の IDENTIFY では、トークンを JSON 本文に入れて送りま�
 | 何も反応しない | hook が無効になっている（`doctor` の hook 行）。`roche status` の `daemon.state`、`~/.roche/daemon.log`、`~/.roche/hook.err` を確認 |
 | 同じトリガーで何度もワーカーが起きる | ワーカーが `reply` / `skip` で項目を終えていない。ワーカーチャットが WORKER.md を読んでいるか確認 |
 | ときどきオフラインになる | 多くは Muse の VM の再起動。`roche status` の `daemon.recent_starts` で、各起動の理由（`vm-reboot`：VM の再起動、`crash`：デーモンが異常終了、`start`：手動・更新）と、その前のオフライン時間の目安（`offline_seconds`、誤差は約40秒）が分かる。VM 再起動の後は、`roche autostart install` 済みなら起動と同時に、未登録なら hook が最初に動いた時点でデーモンが起動する。停止中に届いた発言は復帰時に取り込んで返信する |
+| デーモンが `reconnecting` のまま（ログに `SSL: WRONG_VERSION_NUMBER` など） | ネットワーク経路の問題。`roche netcheck` で、REST と Gateway がプロキシ経由・直結のどちらで届くかを確認する。systemd から起動したデーモンは、シェルのプロキシ設定を `~/.roche/env` 経由で受け取る（`autostart install` と hook が保存する）。デーモンは届くほうの経路を自動で選ぶ |
 | `roche stop` 後に動かない | 意図的な停止として記録されている。`roche start` で再開 |
 | 投稿が失敗したか分からない | 再送する前に `roche messages <channel_id> 5` で確認（`reply` は nonce で重複を防いでいる） |
 
 ## 開発とテスト
 
 ```bash
-cd tests && python3 -m unittest -v test_core test_gateway test_attachments test_speed test_autostart
+cd tests && python3 -m unittest -v test_core test_gateway test_attachments test_speed test_autostart test_network
 ```
 
 テストでは、偽の Discord（REST サーバーと Gateway の WebSocket サーバー、`tests/fakes.py`）に対して次の項目を確かめます。
@@ -149,6 +150,7 @@ cd tests && python3 -m unittest -v test_core test_gateway test_attachments test_
 - ファイル添付（multipart 送信、拒否されるファイル、権限不足時の案内）と、`doctor` の権限計算
 - 高速化（history の収集と REST での補完、デーモンの入力中表示、hook の見張り、遅延の記録）
 - VM 再起動への備え（起動理由の記録、再起動待ちのリセット、systemd サービスの登録と自己修復）
+- プロキシ（`~/.roche/env` の保存と読み戻し、WebSocket の CONNECT トンネル、プロキシ経由と直結の自動切り替え）
 - Gateway の IDENTIFY・RESUME・バックフィル・致命的な close code・分割フレーム
 - hook スクリプトの wake / silent
 
@@ -162,7 +164,7 @@ cd tests && python3 -m unittest -v test_core test_gateway test_attachments test_
 | `skill/` | Muse 用スキル |
 | `bin/roche`、`bin/install.sh` | CLI とインストーラ |
 | `hooks/discord-wake.sh` | Muse hook（`$HATCH_HOOK_RUNTIME` の `wake` / `silent` / `log` を使う） |
-| `roche/` | 本体（`gateway.py` 常駐デーモン、`wsclient.py` WebSocket、`rest.py`、`poller.py`、`hook.py`、`store.py`、`triggers.py`、`cli.py`、`doctor.py`、`perms.py` 権限計算、`autostart.py` systemd 登録） |
+| `roche/` | 本体（`gateway.py` 常駐デーモン、`wsclient.py` WebSocket、`rest.py`、`poller.py`、`hook.py`、`store.py`、`triggers.py`、`cli.py`、`doctor.py`、`perms.py` 権限計算、`autostart.py` systemd 登録、`netenv.py` プロキシ） |
 | `~/.roche/` | 実行時データ：`config.json`、`token`、`queue.json`、`state.json`、`daemon.json`、`daemon.log` |
 
 ## 参考

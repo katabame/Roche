@@ -70,26 +70,51 @@ def _gateway_alerts(hs: dict, now: float, dry: bool) -> list[str]:
 
 
 def _heal_autostart(hs: dict, boot: str, dry: bool) -> list[str]:
-    """If autostart is on but its unit is gone (a VM whose /etc is reset),
-    install it again, once per boot."""
-    from roche import autostart
+    """Keep the autostart service in shape, from the hook's environment:
+    re-install a lost or outdated unit (once per boot and unit version),
+    and keep ``$ROCHE_HOME/env`` in step with the proxy settings this
+    hook runs with; restart a service that is not connected when they
+    changed."""
+    import hashlib
+
+    from roche import autostart, netenv
 
     try:
         wanted = config.load()["autostart"]
     except config.ConfigError:
         return []
-    if not wanted or dry or autostart.unit_path().exists():
+    if not wanted or dry:
         return []
-    if hs.get("autostart_healed_boot") == boot:
-        return []
-    hs["autostart_healed_boot"] = boot
-    try:
-        autostart.install()
-        log.info("re-installed the autostart unit")
-        return []
-    except (autostart.AutostartError, OSError) as e:
-        return [f"Could not re-install the autostart unit: {e}. "
-                "Run `roche autostart install`, or `roche config set autostart false`."]
+    alerts = []
+    env_changed = False
+    snap = netenv.snapshot()
+    if snap:
+        try:
+            env_changed = netenv.write_env_file(snap)
+        except OSError as e:
+            alerts.append(f"Could not save the network settings for autostart: {e}")
+    path = autostart.unit_path()
+    want_text = autostart.unit_text()
+    current = path.read_text() if path.exists() else None
+    if current != want_text:
+        key = f"{boot}:{hashlib.sha256(want_text.encode()).hexdigest()[:12]}"
+        if hs.get("autostart_healed") != key:
+            hs["autostart_healed"] = key
+            try:
+                autostart.install()
+                log.info("installed the autostart unit again")
+                env_changed = True
+            except (autostart.AutostartError, OSError) as e:
+                alerts.append(f"Could not re-install the autostart unit: {e}. "
+                              "Run `roche autostart install`, or "
+                              "`roche config set autostart false`.")
+                return alerts
+    if env_changed and path.exists() and daemon.status().get("state") != "ready":
+        try:
+            autostart.restart_service()
+        except autostart.AutostartError as e:
+            alerts.append(f"Could not restart roche.service: {e}")
+    return alerts
 
 
 def _rest_alerts(cfg, store: Store, hs: dict, now: float, dry: bool) -> list[str]:

@@ -22,7 +22,7 @@ import random
 import signal
 import time
 
-from roche import config, rest, triggers
+from roche import config, netenv, rest, triggers
 from roche.daemon import boot_id, status as daemon_status, vm_uptime
 from roche.store import Store
 from roche.wsclient import ConnectionClosed, HandshakeError, WebSocket
@@ -46,6 +46,8 @@ FATAL_CLOSE = {
 }
 FRESH_SESSION_CLOSE = {4007, 4009}  # cannot resume; identify again
 TEXT_CHANNEL_TYPES = {0, 5, 10, 11, 12, 15}
+DEFAULT_GATEWAY = "wss://gateway.discord.gg"
+_UNSET = object()
 BACKFILL_PAGES = 3
 
 
@@ -92,6 +94,7 @@ class Gateway:
         self.recent: dict[str, collections.deque] = {}
         self.primed: set[str] = set()
         self._typing: dict[str, asyncio.Future] = {}
+        self.route = _UNSET  # the proxy URL (or None: direct) that last worked
 
     # -- lifecycle --------------------------------------------------------
     def stop(self) -> None:
@@ -134,12 +137,43 @@ class Gateway:
         elif self.gateway_url:
             base = self.gateway_url
         else:
-            info = await asyncio.to_thread(self.client.get, "/gateway/bot")
-            base = info["url"]
+            try:
+                info = await asyncio.to_thread(self.client.get, "/gateway/bot")
+                base = info["url"]
+            except rest.DiscordError as e:
+                if e.status in (401, 403):
+                    raise
+                log.warning("could not ask Discord for the gateway URL (%s); using %s",
+                            e, DEFAULT_GATEWAY)
+                base = DEFAULT_GATEWAY
         return base.rstrip("/") + "/?v=10&encoding=json"
 
+    async def _connect(self, url: str) -> WebSocket:
+        """Open the websocket through the environment's proxy or directly,
+        trying the route that worked last time first, then the other."""
+        import urllib.parse
+
+        proxy = netenv.proxy_for(urllib.parse.urlsplit(url).hostname or "")
+        routes = [proxy, None] if proxy else [None]
+        if self.route in routes:
+            routes.remove(self.route)
+            routes.insert(0, self.route)
+        last = None
+        for route in routes:
+            try:
+                ws = await WebSocket.connect(url, proxy=route)
+            except (OSError, HandshakeError, asyncio.TimeoutError) as e:
+                log.warning("gateway connect (%s) failed: %s", netenv.mask(route), e)
+                last = e
+                continue
+            if route != self.route:
+                log.info("gateway connected (%s)", netenv.mask(route))
+            self.route = route
+            return ws
+        raise last
+
     async def _session(self, resume: bool) -> None:
-        ws = await WebSocket.connect(await self._url(resume))
+        ws = await self._connect(await self._url(resume))
         hb_task = None
         stop_task = asyncio.ensure_future(self._stop.wait())
         try:

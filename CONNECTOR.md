@@ -42,6 +42,7 @@
 ```text
 roche doctor
 roche status        # includes reply latency: receive / wake / worker / total (s)
+roche netcheck      # which routes (proxy / direct) reach Discord; sends no token
 roche me
 ```
 
@@ -101,7 +102,7 @@ roche restart                              # gateway mode: apply the change
 
 - `roche stop` stops the daemon and keeps the hook from restarting it until `roche start`, also across VM restarts.
 
-- `roche autostart install` registers a systemd service (via passwordless `sudo`) that starts the daemon when the VM boots and restarts it if it crashes; `roche autostart status` shows it and `roche autostart remove` takes it away. If the unit disappears (a VM whose `/etc` is reset), the hook installs it again.
+- `roche autostart install` registers a systemd service (via passwordless `sudo`) that starts the daemon when the VM boots and restarts it if it crashes; `roche autostart status` shows it and `roche autostart remove` takes it away. If the unit disappears (a VM whose `/etc` is reset), the hook installs it again. The service gets the proxy and CA settings of the shell that installed it and of the hook, kept in `~/.roche/env` (mode 600).
 
 ## Limits
 

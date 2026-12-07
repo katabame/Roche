@@ -135,7 +135,8 @@ def run(cfg) -> int:
             if st.get("state") == "ready":
                 ok(f"gateway daemon is connected (pid {st.get('pid')})")
             else:
-                note(f"gateway daemon is running but {st.get('state')}")
+                problem(f"gateway daemon is running but {st.get('state')}: run "
+                        "`roche netcheck` and read ~/.roche/daemon.log")
         elif st.get("disabled"):
             problem("gateway daemon was stopped with `roche stop`: run `roche start`")
         elif st.get("state") == "fatal":

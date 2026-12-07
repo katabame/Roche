@@ -84,18 +84,24 @@ class WebSocket:
 
     @classmethod
     async def connect(cls, url: str, *, max_size: int = 1 << 24,
-                      timeout: float = 20.0) -> "WebSocket":
+                      timeout: float = 20.0, proxy: str | None = None) -> "WebSocket":
+        """``proxy``: an http:// proxy URL to tunnel through (CONNECT)."""
         u = urllib.parse.urlsplit(url)
         if u.scheme not in ("ws", "wss"):
             raise HandshakeError(f"not a websocket url: {url}")
         secure = u.scheme == "wss"
         port = u.port or (443 if secure else 80)
         ctx = ssl.create_default_context() if secure else None
-        reader, writer = await asyncio.wait_for(
-            asyncio.open_connection(u.hostname, port, ssl=ctx,
-                                    server_hostname=u.hostname if secure else None,
-                                    limit=1 << 20),
-            timeout)
+        sni = u.hostname if secure else None
+        if proxy:
+            from roche.netenv import connect_tunnel
+            sock = await asyncio.to_thread(connect_tunnel, proxy, u.hostname, port, timeout)
+            opening = asyncio.open_connection(sock=sock, ssl=ctx, server_hostname=sni,
+                                              limit=1 << 20)
+        else:
+            opening = asyncio.open_connection(u.hostname, port, ssl=ctx,
+                                              server_hostname=sni, limit=1 << 20)
+        reader, writer = await asyncio.wait_for(opening, timeout)
         key = base64.b64encode(os.urandom(16)).decode()
         path = (u.path or "/") + (f"?{u.query}" if u.query else "")
         host = u.hostname if u.port is None else f"{u.hostname}:{u.port}"

@@ -19,7 +19,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from roche import config
+from roche import config, netenv
 
 SERVICE = "roche.service"
 UNIT_DIR = "/etc/systemd/system"
@@ -52,6 +52,8 @@ Environment=HOME={home}
 Environment=ROCHE_HOME={config.home()}
 Environment=ROCHE_PYTHON={sys.executable}
 Environment={LAUNCHED_BY_ENV}=systemd
+# Proxy and CA settings copied from the Muse shell / hook (mode 600).
+EnvironmentFile=-{netenv.env_path()}
 ExecStart=/bin/bash {pkg}/bin/roche run-gateway
 Restart=on-failure
 RestartSec=5
@@ -78,7 +80,11 @@ def _sudo(*args: str) -> str:
 
 
 def install() -> None:
-    """Write the unit, enable it for boot. Does not start it."""
+    """Write the unit and the network settings of the calling shell,
+    enable it for boot. Does not start it."""
+    snap = netenv.snapshot()
+    if snap:
+        netenv.write_env_file(snap)
     with tempfile.NamedTemporaryFile("w", suffix=".service", delete=False) as f:
         f.write(unit_text())
         tmp = f.name
@@ -92,6 +98,10 @@ def install() -> None:
 
 def start_service() -> None:
     _sudo("systemctl", "start", SERVICE)
+
+
+def restart_service() -> None:
+    _sudo("systemctl", "restart", SERVICE)
 
 
 def remove() -> None:
