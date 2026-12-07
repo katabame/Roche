@@ -110,6 +110,20 @@ roche config set presence_schedule '[{"from":"23:00","to":"07:00","status":"idle
 
 デーモンは数秒ごとに確認し、変わったときだけ Discord に送ります（連続した変更は15秒に1回まで）。Bot のカスタムステータスには、絵文字アイコンは付けられません（文中の絵文字は表示されます）。ステータスは全サーバーで公開されるため、Muse には DM の内容など私的なことを書かないよう WORKER.md で指示しています。
 
+## 拾われなかった発言を調べる
+
+`roche trace [N]` で、直近 N 件のトリガー（メンション・返信・DM・専用チャンネルの発言）がそれぞれどうなったかを表示します。記録は `~/.roche/journal.jsonl`（mode 600、本文は先頭40文字まで）に残ります。
+
+| 結果 | 意味 |
+|---|---|
+| `replied` | 返信した |
+| `skipped: <理由>` | Muse が返信不要と判断した（理由つき） |
+| `not queued: too old when seen` | VM やデーモンが止まっていた間の発言で、見つけたときには `late_seconds`（既定12時間）より古かった |
+| `dropped: no answer in time` | キューに入ったが、`stale_seconds`（既定1時間）以内に誰も答えなかった（Muse が起こされなかった、または答えなかった） |
+| `waiting for a worker` / `with a worker, not answered yet` | 処理中 |
+
+VM やデーモンが止まっていた間の発言は、再起動後にまとめて拾います。1時間より古いものは `"late": true` として Muse に渡り、遅れたことをひとこと添えて答えます（時機を逸したものはスキップ）。
+
 ## トリガー規則
 
 | 種類 | 条件 | 設定 |
@@ -134,6 +148,7 @@ roche config set presence_schedule '[{"from":"23:00","to":"07:00","status":"idle
 | ワーカー | `context`、`typing`、`reply`（`--file` で画像などを添付、`--react` でリアクションも）、`react`、`skip`、`queue` |
 | セットアップ | `connect`、`wait-invite`、`config show/set`、`doctor`、`netcheck` |
 | ステータス | `presence`（表示・変更・一時的な気分・解除） |
+| 調査 | `trace`（直近のトリガーの行方） |
 | 常駐管理 | `start`、`stop`、`restart`、`status`、`autostart install/remove/status`、`run-gateway`、`poll`、`hook-tick` |
 | Bot としての操作 | `me`、`guilds`、`channels`、`messages`、`post`、`dm` |
 
@@ -171,7 +186,7 @@ roche config set presence_schedule '[{"from":"23:00","to":"07:00","status":"idle
 ## 開発とテスト
 
 ```bash
-cd tests && python3 -m unittest -v test_core test_gateway test_attachments test_speed test_autostart test_network test_reactions test_presence
+cd tests && python3 -m unittest -v test_core test_gateway test_attachments test_speed test_autostart test_network test_reactions test_presence test_trace
 ```
 
 テストでは、偽の Discord（REST サーバーと Gateway の WebSocket サーバー、`tests/fakes.py`）に対して次の項目を確かめます。
@@ -183,6 +198,7 @@ cd tests && python3 -m unittest -v test_core test_gateway test_attachments test_
 - VM 再起動への備え（起動理由の記録、再起動待ちのリセット、systemd サービスの登録と自己修復）
 - プロキシ（`~/.roche/env` の保存と読み戻し、WebSocket の CONNECT トンネル、プロキシ経由と直結の自動切り替え）
 - リアクション（👀 の自動付与と取り外し、`reply --react`、方針 `never` での拒否）
+- 記録（返信・スキップ理由・期限切れ・古すぎる発言の記録、遅れて届いた発言の受け渡し）
 - ステータス（日付をまたぐ時間帯、気分の期限と優先順位、`reply --presence` の間隔制限、デーモンによる即時反映）
 - Gateway の IDENTIFY・RESUME・バックフィル・致命的な close code・分割フレーム
 - hook スクリプトの wake / silent
@@ -197,7 +213,7 @@ cd tests && python3 -m unittest -v test_core test_gateway test_attachments test_
 | `skill/` | Muse 用スキル |
 | `bin/roche`、`bin/install.sh` | CLI とインストーラ |
 | `hooks/discord-wake.sh` | Muse hook（`$HATCH_HOOK_RUNTIME` の `wake` / `silent` / `log` を使う） |
-| `roche/` | 本体（`gateway.py` 常駐デーモン、`wsclient.py` WebSocket、`rest.py`、`poller.py`、`hook.py`、`store.py`、`triggers.py`、`cli.py`、`doctor.py`、`perms.py` 権限計算、`autostart.py` systemd 登録、`netenv.py` プロキシ、`reactions.py` リアクション、`presence.py` ステータス） |
+| `roche/` | 本体（`gateway.py` 常駐デーモン、`wsclient.py` WebSocket、`rest.py`、`poller.py`、`hook.py`、`store.py`、`triggers.py`、`cli.py`、`doctor.py`、`perms.py` 権限計算、`autostart.py` systemd 登録、`netenv.py` プロキシ、`reactions.py` リアクション、`presence.py` ステータス、`journal.py` トリガーの記録） |
 | `~/.roche/` | 実行時データ：`config.json`、`token`、`queue.json`、`state.json`、`daemon.json`、`daemon.log` |
 
 ## 参考

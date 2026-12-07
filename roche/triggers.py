@@ -7,6 +7,8 @@ posted, and ``ingest`` decides and enqueues under the store lock.
 from __future__ import annotations
 
 import time
+
+from roche import journal
 from datetime import datetime
 
 # Message types a person writes: DEFAULT, REPLY, CHAT_INPUT_COMMAND is not.
@@ -137,18 +139,43 @@ def ingest(store, cfg, bot_id: str, msg: dict, *, channel_name: str,
     now = time.time() if now is None else now
     kind = classify(msg, cfg, bot_id, is_dm=is_dm, guild_id=guild_id,
                     parent_id=parent_id)
-    fresh = now - message_epoch(msg) <= cfg["stale_seconds"]
+    age = now - message_epoch(msg)
+    late = age > cfg["stale_seconds"]
+    fresh = not late or age <= cfg["late_seconds"]
     with store.transaction() as tx:
         tx.mark_seen(str(msg["channel_id"]), str(msg["id"]))
-        if not kind or not fresh:
+        if not kind:
             return None
         if tx.is_known(str(msg["id"])):
             return None
+        if not fresh:
+            tx.settle(str(msg["id"]))  # journal it once, not at every backfill
+    if not fresh:
+        journal.record("too-old", msg["id"], kind=kind, channel=channel_name,
+                       author=_author(msg), text=journal.snippet(msg.get("content")),
+                       created_at=round(message_epoch(msg)), age=round(age),
+                       backfilled=backfilled)
+        return None
     if callable(history):
         history = history()
     item = build_item(msg, cfg, kind, channel_name=channel_name,
                       guild_id=guild_id, now=now, history=history)
     if backfilled:
         item["backfilled"] = True  # sent while the daemon was down
+    if late:
+        # Shown to the worker: answer with a word about the delay, or skip.
+        item["late"] = True
+        item["late_minutes"] = int(age // 60)
     with store.transaction() as tx:
-        return item if tx.enqueue(item) else None
+        if not tx.enqueue(item):
+            return None
+    journal.record("queued", msg["id"], kind=kind, channel=channel_name,
+                   author=_author(msg), text=journal.snippet(msg.get("content")),
+                   created_at=round(message_epoch(msg)), backfilled=backfilled,
+                   late_minutes=item.get("late_minutes"))
+    return item
+
+
+def _author(msg: dict) -> str:
+    a = msg.get("author") or {}
+    return a.get("global_name") or a.get("username") or str(a.get("id", "?"))

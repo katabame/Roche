@@ -19,6 +19,7 @@ Setup and operations:
   poll [--init]                      one REST pass (rest mode)
   hook-tick [--dry]                  what the Muse hook runs
   doctor                             check everything, with fixes
+  trace [N]                          what became of the last N triggers
   presence [TEXT] [--type T] [--status S] [--for 2h] [--clear-mood]
                                      show / change the bot's status, no restart
   netcheck                           which network routes reach Discord
@@ -40,7 +41,7 @@ import re
 import time
 from pathlib import Path
 
-from roche import __version__, config, daemon, presence, reactions, rest, triggers
+from roche import __version__, config, daemon, journal, presence, reactions, rest, triggers
 from roche.store import Store
 
 DISCORD_LIMIT = 2000
@@ -249,6 +250,7 @@ def cmd_reply(cfg, args):
         tx.record_latency(current, time.time())
         tx.settle(item["message_id"])
         tx.state["replies_sent"] = tx.state.get("replies_sent", 0) + 1
+    journal.record("replied", item["message_id"], parts=len(sent))
     # After the reply, so reactions never slow it down.
     reacted, refused = [], []
     for e in emojis:
@@ -290,9 +292,11 @@ def cmd_react(cfg, args):
 
 def cmd_skip(cfg, args):
     store = Store()
+    reason = " ".join(args.reason or [])
     with store.transaction() as tx:
         item = tx.settle(args.message_id)
     if item:
+        journal.record("skipped", args.message_id, reason=journal.snippet(reason))
         reactions.unacknowledge(cfg, client_for(cfg), item)
     out({"status": "skipped" if item else "not-queued", "message_id": args.message_id,
          "reason": " ".join(args.reason or [])})
@@ -557,6 +561,39 @@ def presence_delay() -> float:
     return gateway.PRESENCE_CHECK + gateway.PRESENCE_MIN_GAP
 
 
+def cmd_trace(cfg, args):
+    """What became of the last triggers, with the daemon's restarts in between."""
+    import datetime as _dt
+
+    def clock(t):
+        return _dt.datetime.fromtimestamp(t).astimezone().strftime("%m-%d %H:%M:%S")
+
+    rows = journal.traces(args.limit)
+    if not rows:
+        print("no triggers recorded yet (the journal starts with version 0.5.1)")
+    starts = [s for s in daemon.status().get("starts", []) if isinstance(s, dict)]
+    for t in rows:
+        head = (f"{t['message_id']}  {t.get('kind', '?')} in {t.get('channel', '?')} "
+                f"by {t.get('author', '?')}: {t.get('text', '')!r}")
+        print(head)
+        if t.get("created_at"):
+            print(f"  {clock(t['created_at'])}  sent on Discord")
+        for e in t["events"]:
+            extra = {k: v for k, v in e.items()
+                     if k in ("age", "wake", "reason", "waited", "wakes", "backfilled", "parts",
+                              "late_minutes")
+                     and v not in (False, None, "")}
+            print(f"  {clock(e['at'])}  {e['event']}"
+                  + (f"  {json.dumps(extra, ensure_ascii=False)}" if extra else ""))
+        print(f"  => {t['outcome']}\n")
+    if starts:
+        print("daemon starts: " + ", ".join(
+            f"{clock(s['at']) if isinstance(s.get('at'), (int, float)) else '?'} {s.get('reason', '?')}"
+            + (f" (offline ~{s['offline_seconds']} s)" if s.get("offline_seconds") else "")
+            for s in starts[-args.limit:]))
+    return 0
+
+
 def cmd_start(cfg, args):
     if cfg.mode != "gateway":
         print("rest mode has no daemon: the hook polls")
@@ -801,6 +838,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp = add("react", cmd_react, "react to a trigger")
     sp.add_argument("message_id")
     sp.add_argument("emoji")
+    sp = add("trace", cmd_trace, "what became of the last triggers")
+    sp.add_argument("limit", nargs="?", type=int, default=10)
     sp = add("presence", cmd_presence, "show or change the bot's status (no restart)")
     sp.add_argument("text", nargs="*", help="the status text (\"\" clears it)")
     sp.add_argument("--type", choices=list(presence.TYPES),

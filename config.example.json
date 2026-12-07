@@ -21,6 +21,7 @@
   "rest_poll_interval": 30,
   "lease_seconds": 600,
   "stale_seconds": 3600,
+  "late_seconds": 43200,
   "max_reply_parts": 4,
   "presence": {
     "status": "online",

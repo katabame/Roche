@@ -22,7 +22,7 @@ import json
 import time
 from pathlib import Path
 
-from roche import config
+from roche import config, journal
 
 HANDLED_KEEP = 1000
 SETTLED_KEEP = 200
@@ -95,6 +95,8 @@ class Tx:
         stale = [it for it in self.queue if now - it["queued_at"] > stale_seconds]
         for it in stale:
             self.settle(it["message_id"])
+            journal.record("expired", it["message_id"], wakes=it.get("wakes", 0),
+                           waited=round(now - it["queued_at"]))
         return stale
 
     def lease_open(self, lease_seconds: int, now: float) -> list[dict]:
@@ -106,6 +108,7 @@ class Tx:
                 it["wakes"] = it.get("wakes", 0) + 1
                 it.setdefault("woken_at", now)
                 out.append(it)
+                journal.record("woken", it["message_id"], wake=it["wakes"])
         return out
 
     def has_open(self, now: float) -> bool:

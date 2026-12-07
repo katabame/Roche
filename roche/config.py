@@ -44,8 +44,12 @@ DEFAULTS: dict = {
     "rest_poll_interval": 30,
     # A woken worker owns its items this long before they are handed out again.
     "lease_seconds": 600,
-    # Triggers older than this are dropped instead of answered late.
+    # Triggers older than this when seen (sent while the VM or the daemon
+    # was down) are handed over marked "late", up to late_seconds old;
+    # older ones are not answered (0 = never answer late). A queued
+    # trigger nobody answers within stale_seconds is dropped.
     "stale_seconds": 3600,
+    "late_seconds": 43200,
     # A reply is cut into at most this many Discord messages.
     "max_reply_parts": 4,
     # gateway mode: how the bot shows in the member list (the base; see
@@ -181,6 +185,9 @@ def validate(cfg: dict) -> list[str]:
         val = cfg.get(key)
         if not isinstance(val, int) or isinstance(val, bool) or not low <= val <= high:
             errors.append(f"{key} must be an integer from {low} to {high}")
+    late = cfg.get("late_seconds")
+    if not isinstance(late, int) or isinstance(late, bool) or not 0 <= late <= 7 * 86400:
+        errors.append("late_seconds must be an integer from 0 to 604800")
     if not isinstance(cfg.get("ack_reaction"), str) or len(cfg.get("ack_reaction", "")) > 64:
         errors.append("ack_reaction must be an emoji (or empty)")
     if cfg.get("reactions") not in ("often", "sometimes", "never"):

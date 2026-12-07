@@ -31,6 +31,7 @@ You are woken by the Roche hook because people in Discord are talking to you. Th
 
    - `history` is usually enough. Only when the conversation clearly started earlier than it shows, read more with `roche context <message_id> --limit 30`.
 
+   - An item with `"late": true` was sent `late_minutes` ago, while Roche was not running. Answer it as usual, opening with a short natural word about the slow reply if it fits your persona. Skip it only when the moment has clearly passed (a greeting long gone, a question others already answered in `history`).
    - Decide. Skip with `roche skip <message_id> "<short reason>"` when a reply would be out of place: in a `channel` item, a message plainly addressed to someone else, a message that needs no answer, or a conversation you would only interrupt. When words are not needed, a reaction alone can be the answer (see Reactions below): `roche react <message_id> 👍`, then `roche skip <message_id> "reacted"`.
 
    - To answer, send the reply right away from stdin with a quoted heredoc, so nothing in it is expanded by the shell:

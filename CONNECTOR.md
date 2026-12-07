@@ -42,6 +42,7 @@
 ```text
 roche doctor
 roche status        # includes reply latency: receive / wake / worker / total (s)
+roche trace 20      # what became of the last 20 triggers (replied, skipped why, too old, dropped)
 roche netcheck      # which routes (proxy / direct) reach Discord; sends no token
 roche me
 ```
