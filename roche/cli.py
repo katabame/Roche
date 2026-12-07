@@ -1,0 +1,521 @@
+"""``bin/roche``: the command line the Muse (and its owner) uses.
+
+Worker commands, for answering what the hook handed out:
+  context <message_id> [--limit N]   recent messages before a queued trigger
+  typing  <message_id>               show "typing..." in its channel
+  reply   <message_id> [text|-]      answer it (text from stdin with - or none)
+  react   <message_id> <emoji>       add a reaction to it
+  skip    <message_id> [reason]      deliberately leave it unanswered
+  queue                              list the open triggers
+
+Setup and operations:
+  connect [--token-file PATH]        check the token, find the owner, store it
+  wait-invite [--timeout S]          wait until the bot joins a server
+  config show | set KEY VALUE        read or change ~/.roche/config.json
+  start | stop | restart | status    the gateway daemon (gateway mode)
+  run-gateway                        run the daemon in the foreground
+  poll [--init]                      one REST pass (rest mode)
+  hook-tick [--dry]                  what the Muse hook runs
+  doctor                             check everything, with fixes
+
+Raw Discord access (as the bot):
+  me | guilds | channels <guild_id> | messages <channel_id> [limit]
+  post <channel_id> [text|-] [--reply-to MID] | dm <user_id> [text|-]
+
+Never print, log or pass the bot token on a command line.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import sys
+import time
+import urllib.parse
+
+from roche import __version__, config, daemon, rest
+from roche.store import Store
+
+DISCORD_LIMIT = 2000
+MESSAGE_CONTENT = 1 << 18
+MESSAGE_CONTENT_LIMITED = 1 << 19
+EDITABLE_FLAGS = (1 << 13) | (1 << 15) | MESSAGE_CONTENT_LIMITED
+# View Channel, Send Messages, Send in Threads, Embed Links,
+# Read Message History, Add Reactions.
+INVITE_PERMISSIONS = (1 << 10) | (1 << 11) | (1 << 38) | (1 << 14) | (1 << 16) | (1 << 6)
+ALLOWED_MENTIONS = {"parse": ["users"], "replied_user": True}
+
+
+class Usage(Exception):
+    pass
+
+
+def out(obj) -> None:
+    print(json.dumps(obj, ensure_ascii=False, indent=1))
+
+
+def read_text(arg: list[str] | None) -> str:
+    text = " ".join(arg or [])
+    if not text or text == "-":
+        text = sys.stdin.read()
+    text = text.strip("\n")
+    if not text.strip():
+        raise Usage("empty message")
+    return text
+
+
+def split_message(text: str, max_parts: int, limit: int = DISCORD_LIMIT) -> list[str]:
+    parts: list[str] = []
+    rest_ = text
+    while rest_:
+        if len(rest_) <= limit:
+            parts.append(rest_)
+            break
+        cut = max(rest_.rfind("\n\n", 0, limit), rest_.rfind("\n", 0, limit))
+        if cut < limit // 2:
+            cut = rest_.rfind(" ", 0, limit)
+        if cut < limit // 2:
+            cut = limit
+        parts.append(rest_[:cut].rstrip())
+        rest_ = rest_[cut:].lstrip("\n ")
+    if len(parts) > max_parts:
+        tail = "\n".join(parts[max_parts - 1:])
+        parts = parts[:max_parts - 1] + [tail[:limit - 1] + "…"]
+    return [p for p in parts if p.strip()]
+
+
+def client_for(cfg) -> rest.Client:
+    return rest.Client(rest.make_auth(cfg))
+
+
+def queued(store: Store, message_id: str) -> dict:
+    snap = store.read()
+    item = snap.find(message_id)
+    if item is None:
+        if message_id in snap.state["handled"]:
+            raise LookupError(f"{message_id} was already answered or skipped")
+        raise LookupError(f"{message_id} is not in the queue")
+    return item
+
+
+# -- worker commands --------------------------------------------------------
+def cmd_queue(cfg, args):
+    snap = Store().read()
+    out([{k: it.get(k) for k in ("message_id", "kind", "channel_name", "author",
+                                   "content", "lease_until")} for it in snap.queue])
+
+
+def cmd_context(cfg, args):
+    store = Store()
+    if args.channel:
+        cid = args.channel
+    else:
+        cid = queued(store, args.message_id)["channel_id"]
+    msgs = client_for(cfg).get(f"/channels/{cid}/messages",
+                               before=args.message_id, limit=args.limit) or []
+    bot_id = cfg["bot_user_id"]
+    rows = []
+    for m in sorted(msgs, key=lambda m: int(m["id"])):
+        a = m.get("author") or {}
+        ref = m.get("referenced_message") or {}
+        rows.append({
+            "id": m["id"],
+            "author": a.get("global_name") or a.get("username"),
+            "author_id": a.get("id"),
+            "you": str(a.get("id")) == bot_id,
+            "bot": bool(a.get("bot")),
+            "content": (m.get("content") or "")[:800],
+            "reply_to": ref.get("id"),
+            "attachments": [x.get("filename") for x in m.get("attachments") or []],
+            "timestamp": m.get("timestamp"),
+        })
+    out(rows)
+
+
+def cmd_typing(cfg, args):
+    item = queued(Store(), args.message_id)
+    client_for(cfg).post(f"/channels/{item['channel_id']}/typing")
+    out({"status": "typing", "channel_id": item["channel_id"]})
+
+
+def _send_parts(cfg, client, channel_id, text, *, reply_to=None, nonce_base=None):
+    why = rest.scrub_secrets(text, getattr(client.auth, "token", None))
+    if why:
+        raise Usage(f"refused to send: {why}")
+    sent = []
+    for i, part in enumerate(split_message(text, cfg["max_reply_parts"])):
+        body = {"content": part, "allowed_mentions": dict(ALLOWED_MENTIONS)}
+        if nonce_base:
+            body["nonce"] = f"{nonce_base}{i}"[-25:]
+            body["enforce_nonce"] = True
+        if i == 0 and reply_to:
+            body["message_reference"] = {"message_id": reply_to, "channel_id": channel_id,
+                                         "fail_if_not_exists": False}
+        try:
+            msg = client.post(f"/channels/{channel_id}/messages", body)
+        except rest.DiscordError as e:
+            e.sent = sent
+            raise
+        sent.append(str(msg["id"]))
+    return sent
+
+
+def cmd_reply(cfg, args):
+    store = Store()
+    item = queued(store, args.message_id)
+    text = read_text(args.text)
+    client = client_for(cfg)
+    try:
+        sent = _send_parts(cfg, client, item["channel_id"], text,
+                           reply_to=item["message_id"], nonce_base=item["message_id"])
+    except rest.DiscordError as e:
+        if getattr(e, "sent", None):
+            with store.transaction() as tx:
+                tx.settle(item["message_id"])
+        out({"status": "failed", "error": str(e), "partly_sent": getattr(e, "sent", [])})
+        return 1
+    with store.transaction() as tx:
+        tx.settle(item["message_id"])
+        tx.state["replies_sent"] = tx.state.get("replies_sent", 0) + 1
+    out({"status": "sent", "channel_id": item["channel_id"], "message_ids": sent})
+    return 0
+
+
+def cmd_react(cfg, args):
+    item = queued(Store(), args.message_id)
+    e = args.emoji.strip()
+    custom = re.fullmatch(r"<a?:(\w+):(\d+)>", e)
+    if custom:
+        e = f"{custom[1]}:{custom[2]}"
+    emoji = urllib.parse.quote(e, safe=":")
+    client_for(cfg).request(
+        "PUT", f"/channels/{item['channel_id']}/messages/{item['message_id']}"
+               f"/reactions/{emoji}/@me")
+    out({"status": "reacted", "emoji": args.emoji})
+
+
+def cmd_skip(cfg, args):
+    store = Store()
+    with store.transaction() as tx:
+        item = tx.settle(args.message_id)
+    out({"status": "skipped" if item else "not-queued", "message_id": args.message_id,
+         "reason": " ".join(args.reason or [])})
+
+
+# -- raw access ----------------------------------------------------------------
+def cmd_me(cfg, args):
+    out(client_for(cfg).get("/users/@me"))
+
+
+def cmd_guilds(cfg, args):
+    out(client_for(cfg).get("/users/@me/guilds"))
+
+
+def cmd_channels(cfg, args):
+    chans = client_for(cfg).get(f"/guilds/{args.guild_id}/channels") or []
+    out([{"id": c["id"], "name": c.get("name"), "type": c.get("type"),
+          "parent_id": c.get("parent_id")} for c in chans])
+
+
+def cmd_messages(cfg, args):
+    out(client_for(cfg).get(f"/channels/{args.channel_id}/messages", limit=args.limit))
+
+
+def cmd_post(cfg, args):
+    sent = _send_parts(cfg, client_for(cfg), args.channel_id, read_text(args.text),
+                       reply_to=args.reply_to)
+    out({"status": "sent", "message_ids": sent})
+
+
+def cmd_dm(cfg, args):
+    client = client_for(cfg)
+    ch = client.post("/users/@me/channels", {"recipient_id": args.user_id})
+    rec = (ch.get("recipients") or [{}])[0]
+    with Store().transaction() as tx:
+        tx.state["dm_channels"][str(ch["id"])] = {
+            "user_id": args.user_id, "name": rec.get("global_name") or rec.get("username") or ""}
+    sent = _send_parts(cfg, client, ch["id"], read_text(args.text))
+    out({"status": "sent", "channel_id": ch["id"], "message_ids": sent})
+
+
+# -- setup ------------------------------------------------------------------------
+def _raw_config() -> dict:
+    try:
+        raw = json.loads(config.config_path().read_text(encoding="utf-8"))
+        return raw if isinstance(raw, dict) else {}
+    except (FileNotFoundError, ValueError):
+        return {}
+
+
+def cmd_connect(cfg, args):
+    raw = _raw_config()
+    if args.mode:
+        raw["mode"] = args.mode
+        if args.mode == "gateway":
+            raw["auth"] = "token-file"
+    new_token = None
+    if args.token_file:
+        try:
+            new_token = rest.normalize_token(open(os.path.expanduser(args.token_file),
+                                                  encoding="utf-8").read())
+        except FileNotFoundError:
+            print(f"PROBLEM: {args.token_file} does not exist")
+            return 2
+        if not new_token or any(c.isspace() for c in new_token):
+            print("PROBLEM: that is not a bot token. Copy it from the Developer Portal: "
+                  "Bot > Reset Token > Copy.")
+            return 2
+        auth = rest.TokenFileAuth(new_token)
+        if not raw.get("auth"):
+            raw["auth"] = "token-file"
+    else:
+        cfg = config.Config(config._merge(config.DEFAULTS, raw))
+        auth = rest.make_auth(cfg)
+    client = rest.Client(auth)
+    try:
+        me = client.get("/users/@me")
+    except rest.DiscordError as e:
+        if e.status == 401:
+            print("PROBLEM: Discord rejected the token. It may be the Client Secret or "
+                  "Public Key instead of the bot token, or an old token from before a "
+                  "reset. Copy a fresh one from Bot > Reset Token.")
+            return 2
+        print(f"PROBLEM: Discord is unreachable ({e}). Try again in a minute.")
+        return 3
+    if not me.get("bot"):
+        print("PROBLEM: that token is not a bot's.")
+        return 2
+    app = client.get("/applications/@me") or {}
+    flags = int(app.get("flags") or 0)
+    intent_ok = bool(flags & (MESSAGE_CONTENT | MESSAGE_CONTENT_LIMITED))
+    if not intent_ok:
+        try:
+            client.request("PATCH", "/applications/@me",
+                           {"flags": (flags & EDITABLE_FLAGS) | MESSAGE_CONTENT_LIMITED})
+            again = client.get("/applications/@me") or {}
+            intent_ok = bool(int(again.get("flags") or 0)
+                             & (MESSAGE_CONTENT | MESSAGE_CONTENT_LIMITED))
+        except rest.DiscordError:
+            pass
+    notes = []
+    owners = []
+    team = app.get("team")
+    if team:
+        owners = [str(team.get("owner_user_id"))] if team.get("owner_user_id") else []
+        notes.append("NOTE: the app belongs to a Discord team; its owner was taken as the "
+                     "bot's owner. Check owner_ids with `roche config show`.")
+    elif (app.get("owner") or {}).get("id"):
+        owners = [str(app["owner"]["id"])]
+    if new_token is not None:
+        config.ensure_home()
+        config.atomic_write(config.token_path(), new_token + "\n", mode=0o600)
+        try:
+            os.unlink(os.path.expanduser(args.token_file))
+        except OSError:
+            pass
+    raw["bot_user_id"] = str(me["id"])
+    raw["application_id"] = str(app.get("id") or me["id"])
+    if not raw.get("owner_ids"):
+        raw["owner_ids"] = owners
+    if args.persona:
+        raw["persona_file"] = args.persona
+    config.save(raw)
+    invite = ("https://discord.com/oauth2/authorize?client_id="
+              f"{raw['application_id']}&scope=bot&permissions={INVITE_PERMISSIONS}")
+    out({"bot": {"id": me["id"], "username": me.get("username")},
+         "owner_ids": raw["owner_ids"], "message_content_intent": intent_ok,
+         "token_saved": new_token is not None, "mode": raw.get("mode", "gateway")})
+    for n in notes:
+        print(n)
+    if not intent_ok:
+        print("OWNER STEP: open https://discord.com/developers/applications, pick the bot, "
+              "open Bot, turn on MESSAGE CONTENT INTENT and Save Changes. "
+              "Then run `roche connect` again.")
+        print(f"INVITE: {invite}")
+        return 4
+    print(f"INVITE: {invite}")
+    return 0
+
+
+def cmd_wait_invite(cfg, args):
+    client = client_for(cfg)
+    deadline = time.monotonic() + args.timeout
+    while True:
+        guilds = client.get("/users/@me/guilds") or []
+        if guilds:
+            out([{"id": g["id"], "name": g.get("name")} for g in guilds])
+            return 0
+        if time.monotonic() > deadline:
+            print("PROBLEM: the bot has not joined a server yet")
+            return 5
+        time.sleep(5)
+
+
+def cmd_config(cfg, args):
+    if args.action == "show":
+        out(dict(cfg))
+        return 0
+    if args.action == "path":
+        print(config.config_path())
+        return 0
+    if not args.key or args.value is None:
+        raise Usage("config set KEY VALUE")
+    config.save(config.set_value(_raw_config(), args.key, args.value))
+    out({"set": args.key, "value": config.load()[args.key.split(".")[0]]})
+    if cfg.mode == "gateway" and daemon.alive_pid():
+        print("NOTE: run `roche restart` so the daemon uses the new settings")
+    return 0
+
+
+def cmd_start(cfg, args):
+    if cfg.mode != "gateway":
+        print("rest mode has no daemon: the hook polls")
+        return 0
+    pid = daemon.alive_pid()
+    if pid:
+        out({"status": "already running", "pid": pid})
+        return 0
+    daemon.start()
+    st = daemon.wait_ready(args.wait)
+    out({"status": st.get("state"), "pid": st.get("pid"), "fatal": st.get("fatal"),
+         "user": st.get("user")})
+    return 0 if st.get("state") == "ready" else 1
+
+
+def cmd_stop(cfg, args):
+    out({"stopped": daemon.stop()})
+
+
+def cmd_restart(cfg, args):
+    daemon.stop(disable=False)
+    return cmd_start(cfg, args)
+
+
+def cmd_status(cfg, args):
+    snap = Store().read()
+    hook = snap.state.get("hook") or {}
+    info = {
+        "version": __version__,
+        "mode": cfg.mode,
+        "auth": cfg.auth,
+        "queue": len(snap.queue),
+        "replies_sent": snap.state.get("replies_sent", 0),
+        "hook_last_tick_ago": (round(time.time() - hook["last_tick"])
+                               if hook.get("last_tick") else None),
+    }
+    if cfg.mode == "gateway":
+        st = daemon.status()
+        info["daemon"] = {"running": daemon.alive_pid() is not None,
+                          "state": st.get("state"), "fatal": st.get("fatal"),
+                          "user": st.get("user")}
+    else:
+        last = snap.state.get("last_poll")
+        info["last_poll_ago"] = round(time.time() - last) if last else None
+    out(info)
+
+
+def cmd_run_gateway(cfg, args):
+    from roche import gateway
+    if cfg.mode != "gateway":
+        raise Usage("mode is rest: set mode gateway first")
+    return gateway.run(cfg)
+
+
+def cmd_poll(cfg, args):
+    from roche import poller
+    out(poller.poll(cfg, client_for(cfg), Store(), init=args.init))
+
+
+def cmd_hook_tick(cfg, args):
+    from roche import hook
+    return hook.main(dry=args.dry)
+
+
+def cmd_doctor(cfg, args):
+    from roche import doctor
+    return doctor.run(cfg)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="roche", description="Muse <-> Discord connector")
+    p.add_argument("--version", action="version", version=__version__)
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    def add(name, fn, help_):
+        sp = sub.add_parser(name, help=help_)
+        sp.set_defaults(fn=fn)
+        return sp
+
+    add("queue", cmd_queue, "list open triggers")
+    sp = add("context", cmd_context, "messages before a trigger")
+    sp.add_argument("message_id")
+    sp.add_argument("--limit", type=int, default=10)
+    sp.add_argument("--channel", help="channel id, for a message not in the queue")
+    add("typing", cmd_typing, "show typing").add_argument("message_id")
+    sp = add("reply", cmd_reply, "answer a trigger")
+    sp.add_argument("message_id")
+    sp.add_argument("text", nargs="*")
+    sp = add("react", cmd_react, "react to a trigger")
+    sp.add_argument("message_id")
+    sp.add_argument("emoji")
+    sp = add("skip", cmd_skip, "leave a trigger unanswered")
+    sp.add_argument("message_id")
+    sp.add_argument("reason", nargs="*")
+
+    add("me", cmd_me, "the bot user")
+    add("guilds", cmd_guilds, "servers the bot is in")
+    add("channels", cmd_channels, "channels of a server").add_argument("guild_id")
+    sp = add("messages", cmd_messages, "recent messages of a channel")
+    sp.add_argument("channel_id")
+    sp.add_argument("limit", nargs="?", type=int, default=10)
+    sp = add("post", cmd_post, "post in a channel")
+    sp.add_argument("channel_id")
+    sp.add_argument("text", nargs="*")
+    sp.add_argument("--reply-to")
+    sp = add("dm", cmd_dm, "DM a user")
+    sp.add_argument("user_id")
+    sp.add_argument("text", nargs="*")
+
+    sp = add("connect", cmd_connect, "check and store the token")
+    sp.add_argument("--token-file", help="a file holding the pasted token (deleted after)")
+    sp.add_argument("--mode", choices=config.MODES)
+    sp.add_argument("--persona", help="persona file path")
+    sp = add("wait-invite", cmd_wait_invite, "wait for the bot to join a server")
+    sp.add_argument("--timeout", type=int, default=900)
+    sp = add("config", cmd_config, "show or change settings")
+    sp.add_argument("action", choices=("show", "set", "path"))
+    sp.add_argument("key", nargs="?")
+    sp.add_argument("value", nargs="?")
+    for name, fn in (("start", cmd_start), ("restart", cmd_restart)):
+        add(name, fn, f"{name} the gateway daemon").add_argument("--wait", type=float, default=30)
+    add("stop", cmd_stop, "stop the gateway daemon")
+    add("status", cmd_status, "show status")
+    add("run-gateway", cmd_run_gateway, "run the gateway daemon in the foreground")
+    add("poll", cmd_poll, "one REST polling pass").add_argument("--init", action="store_true")
+    add("hook-tick", cmd_hook_tick, "the Muse hook's work").add_argument("--dry", action="store_true")
+    add("doctor", cmd_doctor, "check the setup")
+    return p
+
+
+def main(argv=None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        cfg = config.load()
+        rc = args.fn(cfg, args)
+        return rc or 0
+    except config.ConfigError as e:
+        print(f"config error: {e}", file=sys.stderr)
+        return 2
+    except Usage as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    except LookupError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 3
+    except rest.AuthError as e:
+        print(f"auth error: {e}", file=sys.stderr)
+        return 2
+    except rest.DiscordError as e:
+        out({"status": "error", "http_status": e.status, "error": str(e), "body": e.body})
+        return 1

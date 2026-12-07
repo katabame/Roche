@@ -1,0 +1,394 @@
+"""The resident Gateway daemon (gateway mode).
+
+Holds one Discord Gateway session: identifies (or resumes), heartbeats,
+and turns MESSAGE_CREATE events into queue items through
+``triggers.ingest``. It never posts replies itself; the worker answers
+through the CLI. After a fresh login it backfills, over REST, the
+channels whose last message is newer than the last one it saw, so
+messages sent while it was down are not lost.
+
+Close codes after which reconnecting cannot help (4004 token rejected,
+4010-4014 shard / version / intents) stop the daemon with a ``fatal``
+status that the hook reports instead of restarting in a loop.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import random
+import signal
+import time
+
+from roche import config, rest, triggers
+from roche.store import Store
+from roche.wsclient import ConnectionClosed, HandshakeError, WebSocket
+
+log = logging.getLogger("roche.gateway")
+
+GUILDS = 1 << 0
+GUILD_MESSAGES = 1 << 9
+DIRECT_MESSAGES = 1 << 12
+MESSAGE_CONTENT = 1 << 15
+INTENTS = GUILDS | GUILD_MESSAGES | DIRECT_MESSAGES | MESSAGE_CONTENT
+
+FATAL_CLOSE = {
+    4004: "Discord rejected the bot token (reset it and run `roche connect` again)",
+    4010: "invalid shard",
+    4011: "sharding required (the bot is in too many servers for one session)",
+    4012: "invalid API version",
+    4013: "invalid intents",
+    4014: ("disallowed intents: turn on MESSAGE CONTENT INTENT in the Developer "
+           "Portal (Bot page) or run `roche connect` again"),
+}
+FRESH_SESSION_CLOSE = {4007, 4009}  # cannot resume; identify again
+TEXT_CHANNEL_TYPES = {0, 5, 10, 11, 12, 15}
+BACKFILL_PAGES = 3
+
+
+class Fatal(Exception):
+    pass
+
+
+class Reconnect(Exception):
+    def __init__(self, resume: bool):
+        self.resume = resume
+
+
+def status_path():
+    return config.home() / "daemon.json"
+
+
+def write_status(**fields) -> None:
+    try:
+        cur = json.loads(status_path().read_text())
+    except (FileNotFoundError, ValueError):
+        cur = {}
+    cur.update(fields, updated=time.time())
+    config.atomic_write(status_path(), json.dumps(cur, ensure_ascii=False))
+
+
+class Gateway:
+    def __init__(self, cfg, client: rest.Client, store: Store, token: str,
+                 gateway_url: str | None = None):
+        self.cfg = cfg
+        self.client = client
+        self.store = store
+        self.token = token
+        self.gateway_url = gateway_url or os.environ.get("ROCHE_GATEWAY_URL")
+        self.bot_id = cfg["bot_user_id"]
+        self.session_id = None
+        self.resume_url = None
+        self.seq = None
+        self.channels: dict[str, dict] = {}   # id -> {name, guild_id, parent_id}
+        self.guild_names: dict[str, str] = {}
+        self._acked = True
+        self._stop = asyncio.Event()
+
+    # -- lifecycle --------------------------------------------------------
+    def stop(self) -> None:
+        self._stop.set()
+
+    async def run_forever(self) -> int:
+        backoff = 1.0
+        resume = False
+        while not self._stop.is_set():
+            started = time.monotonic()
+            try:
+                await self._session(resume)
+                return 0
+            except Fatal as e:
+                log.error("FATAL: %s", e)
+                write_status(state="fatal", fatal=str(e), fatal_at=time.time())
+                return 3
+            except Reconnect as r:
+                resume = r.resume and bool(self.session_id)
+            except (ConnectionClosed, HandshakeError, OSError, asyncio.TimeoutError,
+                    rest.DiscordError) as e:
+                log.warning("gateway connection lost: %s", e)
+                resume = bool(self.session_id)
+            if not resume:
+                self.session_id = self.resume_url = self.seq = None
+            write_status(state="reconnecting")
+            if time.monotonic() - started > 60:
+                backoff = 1.0
+            delay = min(backoff, 60) * (0.5 + random.random())
+            backoff = min(backoff * 2, 60)
+            try:
+                await asyncio.wait_for(self._stop.wait(), delay)
+            except asyncio.TimeoutError:
+                pass
+        return 0
+
+    async def _url(self, resume: bool) -> str:
+        if resume and self.resume_url:
+            base = self.resume_url
+        elif self.gateway_url:
+            base = self.gateway_url
+        else:
+            info = await asyncio.to_thread(self.client.get, "/gateway/bot")
+            base = info["url"]
+        return base.rstrip("/") + "/?v=10&encoding=json"
+
+    async def _session(self, resume: bool) -> None:
+        ws = await WebSocket.connect(await self._url(resume))
+        hb_task = None
+        stop_task = asyncio.ensure_future(self._stop.wait())
+        try:
+            hello = json.loads(await asyncio.wait_for(ws.recv(), 20))
+            if hello.get("op") != 10:
+                raise Reconnect(resume=False)
+            interval = hello["d"]["heartbeat_interval"] / 1000
+            self._acked = True
+            hb_task = asyncio.ensure_future(self._heartbeat(ws, interval))
+            if resume and self.session_id and self.seq is not None:
+                await ws.send(json.dumps({"op": 6, "d": {
+                    "token": self.token, "session_id": self.session_id, "seq": self.seq}}))
+            else:
+                await ws.send(json.dumps({"op": 2, "d": self._identify()}))
+            write_status(state="connecting", pid=os.getpid())
+            while True:
+                recv_task = asyncio.ensure_future(ws.recv())
+                done, _ = await asyncio.wait({recv_task, stop_task, hb_task},
+                                             return_when=asyncio.FIRST_COMPLETED)
+                if stop_task in done:
+                    recv_task.cancel()
+                    await ws.close(1000)
+                    write_status(state="stopped")
+                    return
+                if hb_task in done:
+                    recv_task.cancel()
+                    hb_task.result()  # raises Reconnect
+                await self._handle(ws, json.loads(recv_task.result()))
+        except ConnectionClosed as e:
+            if e.code in FATAL_CLOSE:
+                raise Fatal(f"{FATAL_CLOSE[e.code]} (close {e.code})") from None
+            if e.code in FRESH_SESSION_CLOSE:
+                raise Reconnect(resume=False) from None
+            raise Reconnect(resume=True) from None
+        finally:
+            stop_task.cancel()
+            if hb_task:
+                hb_task.cancel()
+            if not ws.closed:
+                await ws.close(4000)  # not 1000: keep the session resumable
+
+    def _identify(self) -> dict:
+        pres = self.cfg["presence"]
+        activities = []
+        if pres.get("activity"):
+            activities = [{"name": "Custom Status", "type": 4, "state": pres["activity"]}]
+        return {
+            "token": self.token,
+            "intents": INTENTS,
+            "properties": {"os": "linux", "browser": "roche", "device": "roche"},
+            "presence": {"since": None, "activities": activities,
+                         "status": pres["status"], "afk": False},
+        }
+
+    async def _heartbeat(self, ws: WebSocket, interval: float) -> None:
+        await asyncio.sleep(interval * random.random())
+        while True:
+            if not self._acked:
+                log.warning("heartbeat not acknowledged; reconnecting")
+                raise Reconnect(resume=True)
+            self._acked = False
+            await ws.send(json.dumps({"op": 1, "d": self.seq}))
+            await asyncio.sleep(interval)
+
+    # -- events -----------------------------------------------------------
+    async def _handle(self, ws: WebSocket, msg: dict) -> None:
+        op = msg.get("op")
+        if msg.get("s") is not None:
+            self.seq = msg["s"]
+        if op == 11:
+            self._acked = True
+            write_status(state="ready" if self.session_id else "connecting")
+        elif op == 1:
+            await ws.send(json.dumps({"op": 1, "d": self.seq}))
+        elif op == 7:
+            raise Reconnect(resume=True)
+        elif op == 9:
+            await asyncio.sleep(1 + 4 * random.random())
+            raise Reconnect(resume=bool(msg.get("d")))
+        elif op == 0:
+            await self._dispatch(msg.get("t"), msg.get("d") or {})
+
+    async def _dispatch(self, event: str, d: dict) -> None:
+        if event == "READY":
+            self.session_id = d["session_id"]
+            self.resume_url = d.get("resume_gateway_url")
+            user = d.get("user") or {}
+            self.bot_id = str(user.get("id", self.bot_id))
+            log.info("ready as %s (%s), %d servers", user.get("username"), self.bot_id,
+                     len(d.get("guilds") or []))
+            write_status(state="ready", pid=os.getpid(), since=time.time(),
+                         user={"id": self.bot_id, "username": user.get("username")})
+            self._spawn(self._backfill_dms())
+        elif event == "RESUMED":
+            log.info("session resumed")
+            write_status(state="ready")
+        elif event == "GUILD_CREATE":
+            gid = str(d["id"])
+            self.guild_names[gid] = d.get("name", gid)
+            chans = (d.get("channels") or []) + (d.get("threads") or [])
+            for c in chans:
+                self._remember_channel(c, gid)
+            if not self.cfg["guild_ids"] or gid in self.cfg["guild_ids"]:
+                self._spawn(self._backfill(gid, chans))
+        elif event in ("CHANNEL_CREATE", "CHANNEL_UPDATE", "THREAD_CREATE", "THREAD_UPDATE"):
+            if d.get("guild_id"):
+                self._remember_channel(d, str(d["guild_id"]))
+        elif event == "GUILD_DELETE":
+            self.guild_names.pop(str(d.get("id")), None)
+        elif event == "MESSAGE_CREATE":
+            await self._message(d)
+
+    def _spawn(self, coro) -> None:
+        async def guarded():
+            try:
+                await coro
+            except Exception:  # noqa: BLE001 - a backfill must never kill the session
+                log.exception("backfill failed")
+        asyncio.ensure_future(guarded())
+
+    def _remember_channel(self, c: dict, gid: str) -> None:
+        self.channels[str(c["id"])] = {
+            "name": c.get("name") or str(c["id"]),
+            "guild_id": gid,
+            "parent_id": str(c["parent_id"]) if c.get("parent_id") else None,
+        }
+
+    def _where(self, channel_id: str, guild_id: str | None, author: dict):
+        """(channel_name, parent_id, is_dm)"""
+        if not guild_id:
+            name = author.get("global_name") or author.get("username") or "?"
+            return f"DM with {name}", None, True
+        info = self.channels.get(channel_id) or {}
+        gname = self.guild_names.get(guild_id, guild_id)
+        return f"{gname} #{info.get('name', channel_id)}", info.get("parent_id"), False
+
+    async def _message(self, m: dict, *, guild_id: str | None = None) -> None:
+        gid = str(m.get("guild_id") or guild_id or "") or None
+        author = m.get("author") or {}
+        name, parent, is_dm = self._where(str(m["channel_id"]), gid, author)
+        if is_dm and str(author.get("id")) != self.bot_id and not author.get("bot"):
+            await asyncio.to_thread(self._remember_dm, str(m["channel_id"]), author)
+        item = await asyncio.to_thread(
+            triggers.ingest, self.store, self.cfg, self.bot_id, m,
+            channel_name=name, guild_id=gid, is_dm=is_dm, parent_id=parent)
+        if item:
+            log.info("queued %s %s in %s", item["kind"], item["message_id"], item["channel_id"])
+
+    def _remember_dm(self, channel_id: str, author: dict) -> None:
+        with self.store.transaction() as tx:
+            tx.state["dm_channels"][channel_id] = {
+                "user_id": str(author.get("id")),
+                "name": author.get("global_name") or author.get("username") or ""}
+
+    # -- backfill (messages sent while the daemon was away) --------------
+    async def _backfill(self, gid: str, chans: list[dict]) -> None:
+        last_seen = self.store.read().state["last_seen"]
+        todo, fresh = [], {}
+        for c in chans:
+            cid, lm = str(c["id"]), c.get("last_message_id")
+            if c.get("type") not in TEXT_CHANNEL_TYPES:
+                continue
+            if not lm:
+                if cid not in last_seen:
+                    fresh[cid] = "0"  # empty: its first message gets backfilled
+                continue
+            if cid not in last_seen:
+                fresh[cid] = str(lm)
+            elif int(lm) > int(last_seen[cid]):
+                todo.append(cid)
+        if fresh:
+            def record():
+                with self.store.transaction() as tx:
+                    for cid, lm in fresh.items():
+                        tx.mark_seen(cid, lm)
+            await asyncio.to_thread(record)
+        for cid in todo:
+            await self._backfill_channel(cid, last_seen[cid], gid)
+
+    async def _backfill_dms(self) -> None:
+        st = self.store.read().state
+        for cid in list(st["dm_channels"])[:20]:
+            if cid in st["last_seen"]:
+                await self._backfill_channel(cid, st["last_seen"][cid], None)
+
+    async def _backfill_channel(self, cid: str, after: str, gid: str | None) -> None:
+        try:
+            msgs = await asyncio.to_thread(fetch_after, self.client, cid, after)
+        except rest.DiscordError as e:
+            log.info("backfill skipped for %s: HTTP %s", cid, e.status)
+            return
+        for m in msgs:
+            await self._message(m, guild_id=gid)
+        if msgs:
+            log.info("backfilled %d message(s) in %s", len(msgs), cid)
+
+
+def fetch_after(client: rest.Client, channel_id: str, after: str | None,
+                pages: int = BACKFILL_PAGES) -> list[dict]:
+    """Messages newer than ``after``, oldest first (at most pages*100).
+    With ``after`` None: the 50 most recent."""
+    if after is None:
+        recent = client.get(f"/channels/{channel_id}/messages", limit=50) or []
+        return sorted(recent, key=lambda m: int(m["id"]))
+    out: list[dict] = []
+    for _ in range(pages):
+        batch = client.get(f"/channels/{channel_id}/messages", after=after, limit=100) or []
+        if not batch:
+            break
+        batch.sort(key=lambda m: int(m["id"]))
+        out += batch
+        after = batch[-1]["id"]
+        if len(batch) < 100:
+            break
+    return out
+
+
+def run(cfg) -> int:
+    """Entry point of ``roche run-gateway`` (foreground)."""
+    import fcntl
+    from logging.handlers import RotatingFileHandler
+
+    home = config.ensure_home()
+    handler = RotatingFileHandler(home / "daemon.log", maxBytes=1 << 20, backupCount=3)
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+    root = logging.getLogger("roche")
+    root.addHandler(handler)
+    if os.environ.get("ROCHE_LOG_STDERR"):
+        root.addHandler(logging.StreamHandler())
+    root.setLevel(logging.INFO)
+
+    lock = open(home / "daemon.lock", "a+")
+    for _ in range(50):
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except BlockingIOError:
+            time.sleep(0.1)
+    else:
+        log.error("another gateway daemon is running")
+        return 4
+
+    token = rest.read_token_file()
+    client = rest.Client(rest.TokenFileAuth(token))
+    store = Store(home)
+    write_status(state="starting", pid=os.getpid(), started=time.time(),
+                 fatal=None, fatal_at=None)
+    gw = Gateway(cfg, client, store, token)
+
+    async def main() -> int:
+        loop = asyncio.get_running_loop()
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            loop.add_signal_handler(sig, gw.stop)
+        return await gw.run_forever()
+
+    log.info("gateway daemon starting (pid %d)", os.getpid())
+    code = asyncio.run(main())
+    log.info("gateway daemon exiting with %d", code)
+    return code

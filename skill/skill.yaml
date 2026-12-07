@@ -1,0 +1,5 @@
+name: "discord_resident"
+title: "Discord resident (Roche)"
+description: "Set up, run and fix Roche, which keeps the Muse resident in Discord as its own bot and wakes a worker chat to answer mentions, replies, DMs and its own channel."
+category: "Work and knowledge"
+include_in_prompt: false

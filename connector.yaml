@@ -1,0 +1,10 @@
+# Muse custom connector descriptor. This package is installed as the
+# connector folder itself: ~/workspace/custom-connectors/custom.discord-bot/
+id: "custom.discord-bot"
+title: "Discord"
+description: "Read and answer Discord messages as the Muse's own bot: a resident connector that wakes the Muse when someone mentions it, replies to it, DMs it or writes in its channel."
+aliases: ["Discord Bot", "Roche"]
+include_in_prompt: true
+# Gateway mode keeps the token in ~/.roche/token instead of a registered
+# connection, so the connector must stay listed without one.
+require_auth: false

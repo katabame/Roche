@@ -1,0 +1,124 @@
+"""Which Discord messages wake the Muse, and what the worker is handed.
+
+Shared by the gateway daemon (MESSAGE_CREATE events) and the REST poller
+(fetched messages): both give a Discord message object plus where it was
+posted, and ``ingest`` decides and enqueues under the store lock.
+"""
+from __future__ import annotations
+
+import time
+from datetime import datetime
+
+# Message types a person writes: DEFAULT, REPLY, CHAT_INPUT_COMMAND is not.
+HUMAN_TYPES = (0, 19)
+CONTENT_LIMIT = 4000
+REPLY_SNIPPET = 500
+
+
+def _mentions_bot(msg: dict, bot_id: str) -> bool:
+    if any(str(u.get("id")) == bot_id for u in msg.get("mentions") or []):
+        return True
+    content = msg.get("content") or ""
+    return f"<@{bot_id}>" in content or f"<@!{bot_id}>" in content
+
+
+def classify(msg: dict, cfg, bot_id: str, *, is_dm: bool, guild_id: str | None,
+             parent_id: str | None = None) -> str | None:
+    """The trigger kind ("dm", "mention", "reply", "channel"), or None."""
+    author = msg.get("author") or {}
+    author_id = str(author.get("id", ""))
+    if not author_id or author_id == bot_id:
+        return None
+    if msg.get("type", 0) not in HUMAN_TYPES:
+        return None
+    if cfg["ignore_bots"] and (author.get("bot") or msg.get("webhook_id")):
+        return None
+    trig = cfg["triggers"]
+    if is_dm:
+        policy = trig["dm"]
+        if policy == "all" or (policy == "owners" and cfg.is_owner(author_id)):
+            return "dm"
+        return None
+    if cfg["guild_ids"] and str(guild_id) not in cfg["guild_ids"]:
+        return None
+    if trig["mention"] and _mentions_bot(msg, bot_id):
+        return "mention"
+    ref = msg.get("referenced_message") or {}
+    if trig["reply"] and str((ref.get("author") or {}).get("id", "")) == bot_id:
+        return "reply"
+    channel_id = str(msg.get("channel_id", ""))
+    if trig["channel"] and (channel_id in cfg["trigger_channel_ids"]
+                            or (parent_id and parent_id in cfg["trigger_channel_ids"])):
+        return "channel"
+    return None
+
+
+def _person(user: dict) -> dict:
+    return {
+        "id": str(user.get("id", "")),
+        "name": user.get("global_name") or user.get("username") or "",
+        "username": user.get("username") or "",
+        "bot": bool(user.get("bot")),
+    }
+
+
+def message_epoch(msg: dict) -> float:
+    ts = msg.get("timestamp")
+    if ts:
+        try:
+            return datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            pass
+    # Snowflake: ms since the Discord epoch in the top bits.
+    return ((int(msg["id"]) >> 22) + 1420070400000) / 1000
+
+
+def build_item(msg: dict, cfg, kind: str, *, channel_name: str,
+               guild_id: str | None, now: float) -> dict:
+    author = _person(msg.get("author") or {})
+    ref = msg.get("referenced_message")
+    item = {
+        "message_id": str(msg["id"]),
+        "channel_id": str(msg["channel_id"]),
+        "guild_id": str(guild_id) if guild_id else None,
+        "channel_name": channel_name,
+        "kind": kind,
+        "author": author,
+        "from_owner": cfg.is_owner(author["id"]),
+        "content": (msg.get("content") or "")[:CONTENT_LIMIT],
+        "mentions": [_person(u) for u in msg.get("mentions") or []],
+        "attachments": [
+            {"filename": a.get("filename"), "url": a.get("url"),
+             "content_type": a.get("content_type"), "size": a.get("size")}
+            for a in msg.get("attachments") or []
+        ],
+        "reply_to": None,
+        "timestamp": msg.get("timestamp"),
+        "queued_at": now,
+        "lease_until": 0,
+    }
+    if isinstance(ref, dict):
+        item["reply_to"] = {
+            "message_id": str(ref.get("id", "")),
+            "author": _person(ref.get("author") or {}),
+            "content": (ref.get("content") or "")[:REPLY_SNIPPET],
+        }
+    return item
+
+
+def ingest(store, cfg, bot_id: str, msg: dict, *, channel_name: str,
+           guild_id: str | None, is_dm: bool, parent_id: str | None = None,
+           now: float | None = None) -> dict | None:
+    """Record ``msg`` as seen and enqueue it when it is a trigger.
+    Returns the new queue item, or None."""
+    now = time.time() if now is None else now
+    kind = classify(msg, cfg, bot_id, is_dm=is_dm, guild_id=guild_id,
+                    parent_id=parent_id)
+    fresh = now - message_epoch(msg) <= cfg["stale_seconds"]
+    with store.transaction() as tx:
+        tx.mark_seen(str(msg["channel_id"]), str(msg["id"]))
+        if not kind or not fresh:
+            return None
+        item = build_item(msg, cfg, kind, channel_name=channel_name,
+                          guild_id=guild_id, now=now)
+        return item if tx.enqueue(item) else None

@@ -1,0 +1,247 @@
+"""A fake Discord (REST + Gateway) for tests. Standard library only."""
+from __future__ import annotations
+
+import asyncio
+import base64
+import hashlib
+import json
+import os
+import re
+import shutil
+import struct
+import sys
+import tempfile
+import threading
+from datetime import datetime, timezone
+import unittest
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from roche import wsclient  # noqa: E402
+
+BOT_ID = "900000000000000001"
+OWNER_ID = "900000000000000002"
+OTHER_ID = "900000000000000003"
+GUILD_ID = "900000000000000010"
+GENERAL = "900000000000000020"
+TRIGGER_CH = "900000000000000021"
+DM_CH = "900000000000000030"
+# A made-up token, assembled at run time so secret scanners do not
+# mistake the source for a real one.
+TOKEN = ".".join(["MTIzNDU2Nzg5MDEy" + "MzQ1Njc4OQ", "GaB" + "cDe",
+                  "abcdefghijklmnopqrstuvwxyz" + "0123456789AB"])
+
+_next_id = [910000000000000000]
+
+
+def new_id() -> str:
+    _next_id[0] += 1000
+    return str(_next_id[0])
+
+
+def message(channel_id, author_id, content, *, bot=False, mentions=(), ref=None,
+            guild_id=GUILD_ID, mid=None):
+    m = {
+        "id": mid or new_id(), "channel_id": channel_id, "type": 19 if ref else 0,
+        "author": {"id": author_id, "username": f"user{author_id[-2:]}", "bot": bot},
+        "content": content,
+        "mentions": [{"id": u, "username": f"user{u[-2:]}"} for u in mentions],
+        "attachments": [],
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+    }
+    if ref:
+        m["referenced_message"] = ref
+    if guild_id:
+        m["guild_id"] = guild_id
+    return m
+
+
+class FakeDiscord:
+    """REST routes over in-memory channels."""
+
+    def __init__(self):
+        self.requests: list[dict] = []
+        self.messages: dict[str, list[dict]] = {GENERAL: [], TRIGGER_CH: [], DM_CH: []}
+        self.app_flags = 1 << 19
+        self.token = TOKEN
+        self.gateway_url = ""
+        self.lock = threading.Lock()
+
+    # helpers
+    def add(self, m: dict) -> dict:
+        with self.lock:
+            self.messages.setdefault(m["channel_id"], []).append(m)
+        return m
+
+    def posted(self):
+        return [r for r in self.requests if r["method"] == "POST"
+                and r["path"].endswith("/messages")]
+
+    def route(self, method, path, query, body, auth):
+        if auth != f"Bot {self.token}":
+            return 401, {"message": "401: Unauthorized", "code": 0}
+        if path == "/users/@me":
+            return 200, {"id": BOT_ID, "username": "roche", "bot": True}
+        if path == "/applications/@me" and method == "GET":
+            return 200, {"id": BOT_ID, "flags": self.app_flags,
+                         "owner": {"id": OWNER_ID, "username": "owner"}}
+        if path == "/applications/@me" and method == "PATCH":
+            self.app_flags = body["flags"]
+            return 200, {"id": BOT_ID, "flags": self.app_flags}
+        if path == "/gateway/bot":
+            return 200, {"url": self.gateway_url, "shards": 1}
+        if path == "/users/@me/guilds":
+            return 200, [{"id": GUILD_ID, "name": "Home"}]
+        if path == f"/guilds/{GUILD_ID}/channels":
+            out = []
+            for cid, name in ((GENERAL, "general"), (TRIGGER_CH, "roche")):
+                msgs = self.messages.get(cid) or []
+                out.append({"id": cid, "name": name, "type": 0,
+                            "last_message_id": msgs[-1]["id"] if msgs else None})
+            return 200, out
+        if path == f"/guilds/{GUILD_ID}/threads/active":
+            return 200, {"threads": []}
+        if path == "/users/@me/channels" and method == "POST":
+            return 200, {"id": DM_CH, "type": 1,
+                         "recipients": [{"id": body["recipient_id"], "username": "owner"}]}
+        m = re.fullmatch(r"/channels/(\d+)/messages", path)
+        if m and method == "GET":
+            msgs = sorted(self.messages.get(m[1], []), key=lambda x: int(x["id"]))
+            if "after" in query:
+                msgs = [x for x in msgs if int(x["id"]) > int(query["after"])]
+                msgs = msgs[:int(query.get("limit", 50))]
+            elif "before" in query:
+                msgs = [x for x in msgs if int(x["id"]) < int(query["before"])]
+                msgs = msgs[-int(query.get("limit", 50)):]
+            else:
+                msgs = msgs[-int(query.get("limit", 50)):]
+            return 200, list(reversed(msgs))
+        if m and method == "POST":
+            sent = message(m[1], BOT_ID, body["content"], bot=True)
+            self.add(sent)
+            return 200, sent
+        if re.fullmatch(r"/channels/\d+/typing", path):
+            return 204, None
+        if re.fullmatch(r"/channels/\d+/messages/\d+/reactions/.+/@me", path):
+            return 204, None
+        if re.fullmatch(r"/channels/\d+", path):
+            return 200, {"id": path.split("/")[-1], "name": "roche", "type": 0}
+        return 404, {"message": "Unknown route"}
+
+
+def start_rest(fake: FakeDiscord):
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def _do(self):
+            u = urllib.parse.urlsplit(self.path)
+            path = u.path.removeprefix("/api/v10")
+            query = dict(urllib.parse.parse_qsl(u.query))
+            n = int(self.headers.get("Content-Length") or 0)
+            body = json.loads(self.rfile.read(n)) if n else None
+            fake.requests.append({"method": self.command, "path": path,
+                                  "query": query, "body": body})
+            status, payload = fake.route(self.command, path, query, body,
+                                         self.headers.get("Authorization"))
+            raw = b"" if payload is None else json.dumps(payload).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = _do
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, f"http://127.0.0.1:{server.server_port}/api/v10"
+
+
+class FakeGatewayConn:
+    """Server side of one websocket connection."""
+
+    def __init__(self, reader, writer):
+        self.reader = reader
+        self.writer = writer
+
+    async def send(self, obj):
+        self.writer.write(wsclient.encode_frame(wsclient.OP_TEXT,
+                                                json.dumps(obj).encode(), mask=False))
+        await self.writer.drain()
+
+    async def recv(self):
+        while True:
+            fin, op, payload = await wsclient.read_frame(self.reader, 1 << 24)
+            if op == wsclient.OP_CLOSE:
+                raise wsclient.ConnectionClosed(
+                    struct.unpack("!H", payload[:2])[0] if len(payload) >= 2 else 1005)
+            if op == wsclient.OP_TEXT:
+                return json.loads(payload)
+
+    async def close(self, code):
+        self.writer.write(wsclient.encode_frame(wsclient.OP_CLOSE, struct.pack("!H", code),
+                                                mask=False))
+        await self.writer.drain()
+        self.writer.close()
+
+
+async def start_gateway(handler):
+    """A websocket server; ``handler(conn, path)`` runs per connection."""
+
+    async def on_conn(reader, writer):
+        head = await reader.readuntil(b"\r\n\r\n")
+        lines = head.decode().split("\r\n")
+        path = lines[0].split(" ")[1]
+        key = next(l.split(":", 1)[1].strip() for l in lines
+                   if l.lower().startswith("sec-websocket-key"))
+        accept = base64.b64encode(hashlib.sha1((key + wsclient.GUID).encode()).digest()).decode()
+        writer.write(("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n"
+                      f"Connection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n").encode())
+        await writer.drain()
+        try:
+            await handler(FakeGatewayConn(reader, writer), path)
+        except (wsclient.ConnectionClosed, asyncio.IncompleteReadError, ConnectionError):
+            pass
+
+    server = await asyncio.start_server(on_conn, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    return server, f"ws://127.0.0.1:{port}"
+
+
+class RocheTestCase(unittest.TestCase):
+    """A private ROCHE_HOME, a running fake REST API and a saved config."""
+
+    mode = "gateway"
+    extra_config: dict = {}
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="roche-test-")
+        self.env_backup = {k: os.environ.get(k) for k in
+                           ("ROCHE_HOME", "ROCHE_API_BASE", "ROCHE_GATEWAY_URL")}
+        os.environ["ROCHE_HOME"] = self.tmp
+        self.fake = FakeDiscord()
+        self.server, base = start_rest(self.fake)
+        os.environ["ROCHE_API_BASE"] = base
+        from roche import config
+        cfg = {"mode": self.mode, "auth": "token-file", "bot_user_id": BOT_ID,
+               "application_id": BOT_ID, "owner_ids": [OWNER_ID],
+               "trigger_channel_ids": [TRIGGER_CH]}
+        cfg.update(self.extra_config)
+        config.save(cfg)
+        config.atomic_write(config.token_path(), TOKEN + "\n")
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+        for k, v in self.env_backup.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        shutil.rmtree(self.tmp, ignore_errors=True)

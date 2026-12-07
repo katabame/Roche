@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+# Runtime data lives in ~/.roche, never in the package. Just in case:
+token
+*.token
+config.json
+!config.example.json

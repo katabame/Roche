@@ -1,0 +1,134 @@
+"""``roche doctor``: check the whole setup and say how to fix each problem.
+
+Prints one line per check, starting with OK, NOTE or PROBLEM.
+"""
+from __future__ import annotations
+
+import os
+import stat
+import time
+
+from roche import config, daemon, rest
+from roche.store import Store
+
+MESSAGE_CONTENT_FLAGS = (1 << 18) | (1 << 19)
+
+
+def run(cfg) -> int:
+    problems = 0
+
+    def ok(msg):
+        print(f"OK: {msg}")
+
+    def note(msg):
+        print(f"NOTE: {msg}")
+
+    def problem(msg):
+        nonlocal problems
+        problems += 1
+        print(f"PROBLEM: {msg}")
+
+    ok(f"config {config.config_path()} (mode {cfg.mode}, auth {cfg.auth})")
+    if cfg.auth == "token-file":
+        try:
+            st = os.stat(config.token_path())
+            if st.st_mode & (stat.S_IRWXG | stat.S_IRWXO):
+                problem(f"{config.token_path()} is readable by others: chmod 600 it")
+        except FileNotFoundError:
+            problem("no saved token: run `roche connect --token-file <file>`")
+            return 1
+    try:
+        client = rest.Client(rest.make_auth(cfg))
+        me = client.get("/users/@me")
+    except rest.AuthError as e:
+        problem(str(e))
+        return 1
+    except rest.DiscordError as e:
+        if e.status == 401:
+            problem("Discord rejects the credential: reset the token and run "
+                    "`roche connect` (vault: reconnect with the whole `Bot <token>` value)")
+        else:
+            problem(f"Discord unreachable: {e}")
+        return 1
+    ok(f"logged in as {me.get('username')} ({me['id']})")
+    if cfg["bot_user_id"] and cfg["bot_user_id"] != str(me["id"]):
+        problem("bot_user_id in config is another bot's: run `roche connect`")
+
+    try:
+        app = client.get("/applications/@me") or {}
+        if int(app.get("flags") or 0) & MESSAGE_CONTENT_FLAGS:
+            ok("Message Content intent is on")
+        else:
+            problem("Message Content intent is off: Developer Portal > Bot > "
+                    "MESSAGE CONTENT INTENT, then Save Changes")
+    except rest.DiscordError as e:
+        note(f"could not read the application ({e.status})")
+
+    if cfg["owner_ids"]:
+        ok(f"owners: {', '.join(cfg['owner_ids'])}")
+    else:
+        problem("no owner_ids: owner DMs are ignored. `roche config set owner_ids <your id>`")
+
+    guilds = client.get("/users/@me/guilds") or []
+    if not guilds:
+        app_id = cfg["application_id"] or me["id"]
+        problem("the bot is in no server: open the invite link from `roche connect` "
+                f"(client_id={app_id})")
+    else:
+        ok(f"in {len(guilds)} server(s): " + ", ".join(g.get("name", "?") for g in guilds[:5]))
+        missing = [g for g in cfg["guild_ids"] if g not in {str(x["id"]) for x in guilds}]
+        if missing:
+            problem(f"guild_ids lists servers the bot is not in: {', '.join(missing)}")
+
+    for cid in cfg["trigger_channel_ids"]:
+        try:
+            ch = client.get(f"/channels/{cid}")
+            ok(f"trigger channel #{ch.get('name')} is visible")
+        except rest.DiscordError as e:
+            problem(f"trigger channel {cid} is not visible to the bot (HTTP {e.status}): "
+                    "give its role View Channel, Send Messages and Read Message History")
+
+    persona = cfg.persona_path()
+    if not persona:
+        note("no persona_file set: the worker answers in the Muse's usual voice")
+    elif not os.path.exists(persona):
+        problem(f"persona_file {persona} does not exist")
+    else:
+        ok(f"persona {persona}")
+
+    now = time.time()
+    snap = Store().read()
+    if cfg.mode == "gateway":
+        st = daemon.status()
+        if daemon.alive_pid():
+            if st.get("state") == "ready":
+                ok(f"gateway daemon is connected (pid {st.get('pid')})")
+            else:
+                note(f"gateway daemon is running but {st.get('state')}")
+        elif st.get("disabled"):
+            problem("gateway daemon was stopped with `roche stop`: run `roche start`")
+        elif st.get("state") == "fatal":
+            problem(f"gateway daemon stopped: {st.get('fatal')}")
+        else:
+            problem("gateway daemon is not running: `roche start` "
+                    "(the hook restarts it too once registered)")
+    else:
+        last = snap.state.get("last_poll")
+        if last and now - last < 3 * cfg["rest_poll_interval"] + 30:
+            ok(f"last REST poll {round(now - last)} s ago")
+        else:
+            problem("no recent REST poll: is the hook registered and enabled?")
+
+    last_tick = (snap.state.get("hook") or {}).get("last_tick")
+    if last_tick and now - last_tick < 120:
+        ok(f"hook ran {round(now - last_tick)} s ago")
+    else:
+        problem("the hook has not run in the last 2 minutes: register hooks/discord-wake.sh "
+                "(see SETUP.md step 5) and enable it")
+
+    stuck = [it for it in snap.queue if it.get("wakes", 0) >= 3]
+    if stuck:
+        problem(f"{len(stuck)} trigger(s) woke a worker 3+ times without an answer: "
+                "check the worker chat follows WORKER.md")
+    print("All good." if not problems else f"{problems} problem(s).")
+    return 0 if not problems else 1

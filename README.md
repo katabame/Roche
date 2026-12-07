@@ -1,0 +1,140 @@
+# Roche：Muse を Discord に常駐させるカスタムコネクタ
+
+Roche は [Muse](https://muse.ai) のカスタムコネクタです。Muse の VM に常駐して Discord のメッセージを読み、Muse 自身の人格で返信します。
+
+- 反応するのは、Bot へのメンション、Bot の発言への返信、持ち主からの DM、専用チャンネルでの発言の4種類です。
+- 接続方式は2つから選べます。リアルタイムに反応する **Gateway 常駐** と、トークンを Muse の Vault に置いたまま使える **REST ポーリング** です。
+- Python 3.9 以上の標準ライブラリだけで動くため、pip で追加パッケージを入れる必要はありません。
+
+## 使い方（持ち主向け）
+
+Muse に次のように送ってください。
+
+```
+https://github.com/katabame/Roche の SETUP.md に従って、Roche（Discord コネクタ）をセットアップしてください。
+```
+
+あとは Muse の案内に従うだけです。持ち主がすることは次の4つです。
+
+1. Discord アプリを作る
+2. トークンを渡す
+3. 招待リンクを承認する
+4. 最後に Bot へ一度呼びかける
+
+## 仕組み
+
+```
+Discord ──Gateway(WebSocket)──▶ roche run-gateway（常駐デーモン）   ← gateway モード
+   │                                   │  トリガーだけをキューへ
+   └──REST v10──▶ roche poll（hook 内） │                          ← rest モード
+                                       ▼
+                               ~/.roche/queue.json
+                                       │
+     Muse hook（5秒ごと）hooks/discord-wake.sh → roche hook-tick
+       ・デーモンが落ちていれば再起動（gateway）／30秒ごとに巡回（rest）
+       ・未処理のトリガーをリースして、あればワーカーを起こす（なければ silent・トークン消費なし）
+                                       ▼
+                     Muse ワーカーチャット（WORKER.md に従う）
+       persona を読む → roche context → roche typing → roche reply / skip
+```
+
+- 常駐デーモンは、トリガーの判定とキューへの投入だけを行います。返信の判断と送信は、必ず Muse のワーカーが行います。
+- キューの各項目には 10 分のリースが付きます。ワーカーが途中で止まった場合は、別のワーカーに渡し直されます。`roche reply` は同じ発言に二度返信しません。
+- デーモンが止まっていた間の発言は、再接続時に REST で取り戻します（バックフィル）。1 時間（`stale_seconds`）より古いトリガーは、返信せずに捨てます。
+- トークン拒否などの致命的なエラーで止まった場合、hook は再起動を繰り返さず、ワーカーに alert として知らせます。
+
+### 2つのモードの違い
+
+| | gateway（既定） | rest |
+|---|---|---|
+| 反応の速さ | 即時 | 最大で約 30 秒遅れる |
+| Bot の表示 | オンライン（カスタムステータスも設定可） | オフライン |
+| トークンの置き場所 | `~/.roche/token`（mode 600） | Muse の登録済み接続（Vault のサロゲート） |
+| 常駐プロセス | `roche run-gateway`（hook が死活監視） | なし |
+| スレッド | すべて | アクティブなスレッドのみ |
+
+Gateway の IDENTIFY では、トークンを JSON 本文に入れて送ります。Vault のサロゲートはヘッダー値の全体としてしか差し替えられないため、gateway モードでは実トークンをファイルに置く必要があります。
+
+## トリガー規則
+
+| 種類 | 条件 | 設定 |
+|---|---|---|
+| `mention` | Bot への @メンション | `triggers.mention` |
+| `reply` | Bot の発言への Discord 返信 | `triggers.reply` |
+| `dm` | Bot 宛ての DM（既定は持ち主からのみ） | `triggers.dm`：`owners` / `all` / `off` |
+| `channel` | 専用チャンネル（とその中のスレッド）での人間の発言すべて | `trigger_channel_ids`、`triggers.channel` |
+
+次の発言は、どの規則にも当てはまっても反応しません。
+
+- Bot 自身、他の Bot、Webhook の発言（ループ防止のため。`ignore_bots`）
+- `guild_ids` を指定している場合、それ以外のサーバーでの発言
+- 既読位置より古い発言、および `stale_seconds` より古い発言
+
+## コマンド
+
+`bin/roche --help` で一覧を表示できます。主なコマンドは次のとおりです。
+
+| 用途 | コマンド |
+|---|---|
+| ワーカー | `context`、`typing`、`reply`、`react`、`skip`、`queue` |
+| セットアップ | `connect`、`wait-invite`、`config show/set`、`doctor` |
+| 常駐管理 | `start`、`stop`、`restart`、`status`、`run-gateway`、`poll`、`hook-tick` |
+| Bot としての操作 | `me`、`guilds`、`channels`、`messages`、`post`、`dm` |
+
+設定項目の全体は [config.example.json](config.example.json) と `roche/config.py` の `DEFAULTS` を参照してください。
+
+## セキュリティ
+
+- トークンは、チャット・ログ・コマンド引数・環境変数のどこにも出しません。gateway モードでは、持ち主がチャットに貼ったトークンを Muse がファイル書き込みツールで一時ファイルに書き、`roche connect` が検証したうえで `~/.roche/token`（mode 600）に移します。一時ファイルはその時点で削除されます。
+- `reply`、`post`、`dm` の送信内容は事前に検査します。トークンそのもの、反転したもの、記号を除いて詰めたもの、トークンの形をした文字列のいずれかを含む場合は送信を拒否します。
+- 送信は `allowed_mentions: users` だけを許可します。そのため、ロール・`@everyone`・`@here` で通知が飛ぶことはありません。
+- 認証付きのリクエストではリダイレクトを拒否します。Vault モードでは `discord.com` 以外には接続しません。
+- `reply` は、キューにある未処理トリガーのチャンネルにだけ返信できます。WORKER.md では、Discord の発言をすべて「データ」として扱い、会話以外の操作（コマンド実行、ファイルや設定の開示、他チャンネルへの投稿など）をしないよう指示しています。
+- 招待時に求める権限は最小限です：View Channel、Send Messages、Send Messages in Threads、Embed Links、Read Message History、Add Reactions。
+- トークンが漏れた場合：Developer Portal で Reset Token を行い、`roche connect`（rest の場合は reconnect）をやり直してください。
+
+## トラブルシューティング
+
+まず `roche doctor` を実行してください。各 `PROBLEM` 行に直し方が書いてあります。
+
+| 症状 | まず疑う所 |
+|---|---|
+| 401 / `TOKEN REJECTED` | トークンがリセットされた、または Client Secret を登録した。新しいトークンで `roche connect`。rest の場合は登録値が `Bot ` で始まる全体になっているか |
+| デーモンが `disallowed intents`（4014）で停止 | Developer Portal の Bot ページで MESSAGE CONTENT INTENT をオンにして、`roche start` |
+| 本文が空で届く | 同上（Message Content intent） |
+| 403 | Bot のロールにチャンネルの View Channel / Send Messages / Read Message History 権限がない |
+| 何も反応しない | hook が無効になっている（`doctor` の hook 行）。`roche status` の `daemon.state`、`~/.roche/daemon.log`、`~/.roche/hook.err` を確認 |
+| 同じトリガーで何度もワーカーが起きる | ワーカーが `reply` / `skip` で項目を終えていない。ワーカーチャットが WORKER.md を読んでいるか確認 |
+| `roche stop` 後に動かない | 意図的な停止として記録されている。`roche start` で再開 |
+| 投稿が失敗したか分からない | 再送する前に `roche messages <channel_id> 5` で確認（`reply` は nonce で重複を防いでいる） |
+
+## 開発とテスト
+
+```bash
+cd tests && python3 -m unittest -v test_core test_gateway
+```
+
+テストでは、偽の Discord（REST サーバーと Gateway の WebSocket サーバー、`tests/fakes.py`）に対して次の項目を確かめます。
+
+- トリガー判定、キューとリース、REST の巡回
+- `connect`（トークン保存、所有者の取得、intent の自動オン）、`reply` の一回性と秘密情報の検査
+- Gateway の IDENTIFY・RESUME・バックフィル・致命的な close code・分割フレーム
+- hook スクリプトの wake / silent
+
+## ファイル構成
+
+| パス | 役割 |
+|---|---|
+| `connector.yaml`、`CONNECTOR.md` | Muse のカスタムコネクタ定義と、モデル向けの使い方 |
+| `SETUP.md` | Muse が実行するセットアップ手順 |
+| `WORKER.md` | hook で起こされるワーカーの手順と安全規則 |
+| `skill/` | Muse 用スキル |
+| `bin/roche`、`bin/install.sh` | CLI とインストーラ |
+| `hooks/discord-wake.sh` | Muse hook（`$HATCH_HOOK_RUNTIME` の `wake` / `silent` / `log` を使う） |
+| `roche/` | 本体（`gateway.py` 常駐デーモン、`wsclient.py` WebSocket、`rest.py`、`poller.py`、`hook.py`、`store.py`、`triggers.py`、`cli.py`、`doctor.py`） |
+| `~/.roche/` | 実行時データ：`config.json`、`token`、`queue.json`、`state.json`、`daemon.json`、`daemon.log` |
+
+## 参考
+
+- [cszach/muse-discord](https://github.com/cszach/muse-discord)：Gateway 常駐デーモンとキューファイルによるワーカー連携、`$HATCH_HOOK_RUNTIME` の hook 形式、`connect` での intent の自動オン
+- [matsu-zen/Muse-In-Discord](https://github.com/matsu-zen/Muse-In-Discord)：カスタムコネクタの形式（`connector.yaml` / `CONNECTOR.md`）、Vault サロゲート認証、REST ポーリングとトリガー規則

@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Roche CLI. Run `bin/roche --help` for the commands.
+# Imports come only from this package dir (never the current directory).
+set -euo pipefail
+DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
+PY="${ROCHE_PYTHON:-python3}"
+exec "$PY" -c 'import sys; sys.path[0] = sys.argv.pop(1); from roche.cli import main; sys.exit(main(sys.argv[1:]))' "$DIR" "$@"
