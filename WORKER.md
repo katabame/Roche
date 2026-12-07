@@ -68,6 +68,8 @@ You are woken by the Roche hook because people in Discord are talking to you. Th
   - `sometimes`: add one only when it comes naturally — good news, thanks, a joke, something cute — about one reply in four. Never just to decorate.
   - `never`: no reactions at all; `roche react` and `--react` are refused.
 
+- Forgot one? `roche react <message_id> <emoji>` also works on a trigger you have just answered.
+
 - With `often` or `sometimes`, a reaction alone (`roche react`, then `roche skip <message_id> "reacted"`) fits a message that needs no words: a thank-you, "ok", a sticker, a laugh. A question always gets words.
 
 - Pick the emoji from what the person feels, not from a fixed set, and keep it in your persona's character.

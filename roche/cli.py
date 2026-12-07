@@ -271,8 +271,14 @@ def _policy_allows_reactions(cfg) -> None:
 
 def cmd_react(cfg, args):
     _policy_allows_reactions(cfg)
-    item = queued(Store(), args.message_id)
-    reactions.add(client_for(cfg), item["channel_id"], item["message_id"], args.emoji)
+    snap = Store().read()
+    item = snap.find(args.message_id)
+    # A trigger answered a moment ago can still get a reaction.
+    channel_id = item["channel_id"] if item else snap.state.get("settled", {}).get(
+        args.message_id)
+    if not channel_id:
+        raise LookupError(f"{args.message_id} is not a trigger handed to you")
+    reactions.add(client_for(cfg), channel_id, args.message_id, args.emoji)
     out({"status": "reacted", "emoji": args.emoji})
 
 
@@ -745,8 +751,23 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
+def parse_args(argv):
+    """Parse ``argv``, letting message text come before, between or after
+    options: ``reply <id> --react 🎉 - <<'EOF'`` and ``reply <id> hi --react 🎉``
+    both work (argparse alone drops positionals that follow an option)."""
+    parser = build_parser()
+    args, extras = parser.parse_known_args(argv)
+    if extras:
+        stray = [x for x in extras if x.startswith("--") and len(x) > 2]
+        if hasattr(args, "text") and not stray:
+            args.text = list(args.text or []) + extras
+        else:
+            parser.error(f"unrecognized arguments: {' '.join(extras)}")
+    return args
+
+
 def main(argv=None) -> int:
-    args = build_parser().parse_args(argv)
+    args = parse_args(argv)
     try:
         cfg = config.load()
         rc = args.fn(cfg, args)

@@ -138,3 +138,69 @@ class ReplyReactTest(RocheTestCase):
         title, payload = hook.tick(wait=0)
         self.assertEqual(payload["reactions"], "often")
         self.assertEqual(payload["ack_reaction"], "👀")
+
+
+class ArgumentOrderTest(RocheTestCase):
+    """Text may come before, between or after the options (the WORKER.md
+    examples put options first)."""
+
+    def queue(self):
+        m = self.fake.add(message(TRIGGER_CH, OTHER_ID, "テスト"))
+        triggers.ingest(Store(), config.load(), BOT_ID, m, channel_name="Home #roche",
+                        guild_id=GUILD_ID, is_dm=False)
+        return m
+
+    def test_options_then_stdin(self):
+        m = self.queue()
+        rc, _, err = run_cli("reply", m["id"], "--react", "💜", "-",
+                             stdin="テスト了解〜！ちゃんと届いてるよ💜\n")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self.fake.posted()[-1]["body"]["content"],
+                         "テスト了解〜！ちゃんと届いてるよ💜")
+        self.assertTrue(reaction_calls(self.fake, "PUT"))
+
+    def test_options_then_words(self):
+        m = self.queue()
+        rc, _, err = run_cli("reply", m["id"], "--react", "💜", "テスト了解〜！", "-5度だって")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self.fake.posted()[-1]["body"]["content"], "テスト了解〜！ -5度だって")
+
+    def test_words_around_options(self):
+        m = self.queue()
+        rc, _, err = run_cli("reply", m["id"], "前半", "--react", "🎉", "後半")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self.fake.posted()[-1]["body"]["content"], "前半 後半")
+
+    def test_unknown_option_still_fails(self):
+        m = self.queue()
+        with self.assertRaises(SystemExit):
+            run_cli("reply", m["id"], "--bogus", "x")
+        self.assertEqual(self.fake.posted(), [])
+
+    def test_react_after_reply(self):
+        m = self.queue()
+        self.assertEqual(run_cli("reply", m["id"], "届いてるよ")[0], 0)
+        rc, _, err = run_cli("react", m["id"], "💜")
+        self.assertEqual(rc, 0, err)
+        self.assertIn(("PUT", f"/channels/{TRIGGER_CH}/messages/{m['id']}"
+                              f"/reactions/{urllib.parse.quote('💜')}/@me"),
+                      reaction_calls(self.fake))
+        self.assertEqual(run_cli("react", "123456789", "💜")[0], 3)  # never a trigger
+
+    def test_worker_md_heredoc_through_bash(self):
+        """Exactly as WORKER.md shows it, through bin/roche and bash."""
+        import os
+        import subprocess
+        from fakes import ROOT
+
+        m = self.queue()
+        script = (f"{ROOT}/bin/roche reply {m['id']} --react 💜 - <<'EOF'\n"
+                  "テスト了解〜！ちゃんと届いてるよ\n"
+                  "$HOME や `date` は展開されない\n"
+                  "EOF\n")
+        res = subprocess.run(["bash", "-c", script], env=dict(os.environ),
+                             capture_output=True, text=True, timeout=60)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(self.fake.posted()[-1]["body"]["content"],
+                         "テスト了解〜！ちゃんと届いてるよ\n$HOME や `date` は展開されない")
+        self.assertTrue(reaction_calls(self.fake, "PUT"))

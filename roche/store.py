@@ -25,6 +25,7 @@ from pathlib import Path
 from roche import config
 
 HANDLED_KEEP = 1000
+SETTLED_KEEP = 200
 LATENCY_KEEP = 200
 # Fields the store keeps on an item that the worker does not need.
 INTERNAL_FIELDS = ("lease_until", "queued_at", "woken_at", "wakes", "created_at",
@@ -69,6 +70,13 @@ class Tx:
         item = self.find(message_id)
         if item is not None:
             self.queue.remove(item)
+        if item is not None and item.get("channel_id"):
+            # Where recent triggers were, so `roche react` still works after
+            # the reply (the last SETTLED_KEEP of them).
+            settled = self.state.setdefault("settled", {})
+            settled[message_id] = item["channel_id"]
+            for old in list(settled)[:-SETTLED_KEEP]:
+                del settled[old]
         handled = self.state["handled"]
         if message_id not in handled:
             handled.append(message_id)
