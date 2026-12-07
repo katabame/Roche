@@ -134,10 +134,10 @@ roche config set persona_file ~/.roche/persona.md
 | 項目 | 値 |
 | --- | --- |
 | スクリプト | `~/workspace/custom-connectors/custom.discord-bot/hooks/discord-wake.sh` |
-| 間隔 | 5 秒（rest モードでも 5 秒で構いません。巡回は `rest_poll_interval` の 30 秒ごとに抑えられます） |
+| 間隔 | 5 秒（rest モードでも 5 秒で構いません。巡回は `rest_poll_interval` の 30 秒ごとに抑えられます）。gateway モードでは 1 回の実行が最大 `hook_wait_seconds`（既定 4 秒）キューを見張るので、間隔はそれより長くします |
 | タイムアウト | 120 秒 |
 | 配送先 | **この Bot 専用のワーカーチャット**（メインのチャットではありません） |
-| 起動プロンプト | `You are Roche's Discord reply worker. Read ~/workspace/custom-connectors/custom.discord-bot/WORKER.md and follow it exactly; the wake payload below is this run's work.` |
+| 起動プロンプト | `You are Roche's Discord reply worker. The wake payload below holds your instructions (guide), your persona and this run's work (items). Follow guide exactly and reply at once, without reading any file first.` |
 
 有効化する前に dry run を 1 回実行し、トリガーがなければ silent で終わることを確認します。
 
@@ -178,3 +178,4 @@ roche doctor
 - 設定の変更：`CONNECTOR.md` の「Settings」を見て `roche config set ...` を実行します。gateway モードでは、そのあと `roche restart` が必要です。
 - 不具合：`roche doctor` と `README.md` のトラブルシューティングを見ます。
 - 更新：`git -C ~/workspace/custom-connectors/custom.discord-bot pull` → `bin/install.sh` → `roche restart`
+- 高速化対応版（v0.2）より前に hook を登録した場合は、hook の起動プロンプトを手順 6 の新しい文面に差し替えます。古い文面のままでも動きますが、毎回 WORKER.md を読みにいくぶん返信が遅くなります。

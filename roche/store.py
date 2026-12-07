@@ -25,6 +25,9 @@ from pathlib import Path
 from roche import config
 
 HANDLED_KEEP = 1000
+LATENCY_KEEP = 200
+# Fields the store keeps on an item that the worker does not need.
+INTERNAL_FIELDS = ("lease_until", "queued_at", "woken_at", "wakes", "created_at")
 
 
 def _read_json(path: Path, default):
@@ -92,8 +95,24 @@ class Tx:
             if it.get("lease_until", 0) <= now:
                 it["lease_until"] = now + lease_seconds
                 it["wakes"] = it.get("wakes", 0) + 1
+                it.setdefault("woken_at", now)
                 out.append(it)
         return out
+
+    def has_open(self, now: float) -> bool:
+        return any(it.get("lease_until", 0) <= now for it in self.queue)
+
+    def record_latency(self, item: dict, sent_at: float) -> None:
+        """Seconds from the message to the queue, the wake and the answer."""
+        created = item.get("created_at") or item.get("queued_at") or sent_at
+        queued = item.get("queued_at") or created
+        woken = item.get("woken_at") or queued
+        row = {"kind": item.get("kind"), "at": round(sent_at),
+               "receive": round(queued - created, 2), "wake": round(woken - queued, 2),
+               "worker": round(sent_at - woken, 2), "total": round(sent_at - created, 2)}
+        lat = self.state.setdefault("latency", [])
+        lat.append(row)
+        del lat[:-LATENCY_KEEP]
 
 
 class Store:

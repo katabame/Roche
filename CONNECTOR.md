@@ -8,7 +8,9 @@
 
 ## How it stays resident
 
-- A Muse hook runs `hooks/discord-wake.sh` every 5 seconds. It costs no tokens: it wakes the dedicated worker chat only when there is a trigger to answer, with the triggers in the wake payload, and the worker follows `WORKER.md`.
+- A Muse hook runs `hooks/discord-wake.sh` every 5 seconds. It costs no tokens: it wakes the dedicated worker chat only when there is a trigger to answer. In gateway mode each run keeps watching the queue for `hook_wait_seconds`, so a trigger wakes the worker within about 0.2 seconds.
+
+- The wake payload carries the worker's instructions (`WORKER.md`), the persona text and, for each trigger, the messages just before it (`history`), so the worker answers with a single `roche reply`. Roche shows "typing..." from the moment a trigger is queued until it is answered.
 
 - `gateway` mode (default): a small daemon (`roche start`) holds a Discord Gateway session, so the bot shows as online and triggers arrive at once. The hook restarts the daemon if it stops.
 
@@ -39,7 +41,7 @@
 
 ```text
 roche doctor
-roche status
+roche status        # includes reply latency: receive / wake / worker / total (s)
 roche me
 ```
 
@@ -90,6 +92,8 @@ roche config show
 roche config set trigger_channel_ids <id>,<id>
 roche config set triggers.dm owners        # owners | all | off
 roche config set persona_file ~/.roche/persona.md
+roche config set history_size 10           # messages before each trigger (0-50)
+roche config set typing false              # no automatic "typing..."
 roche restart                              # gateway mode: apply the change
 ```
 

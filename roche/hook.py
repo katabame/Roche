@@ -19,7 +19,10 @@ import logging
 import time
 
 from roche import config, daemon, poller, rest
-from roche.store import Store
+from roche.store import INTERNAL_FIELDS, Store
+
+PERSONA_LIMIT = 12000
+POLL_STEP = 0.2
 
 log = logging.getLogger("roche.hook")
 
@@ -74,10 +77,28 @@ def _rest_alerts(cfg, store: Store, hs: dict, now: float, dry: bool) -> list[str
     return stats["errors"]
 
 
-def tick(*, dry: bool = False, now: float | None = None) -> tuple[str, dict] | None:
-    """(wake title, payload), or None to stay silent."""
+def _read(path: str, limit: int) -> str:
+    if not path:
+        return ""
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read(limit)
+    except OSError:
+        return ""
+
+
+def tick(*, dry: bool = False, now: float | None = None,
+         wait: float | None = None) -> tuple[str, dict] | None:
+    """(wake title, payload), or None to stay silent.
+
+    ``wait``: keep watching the queue this many seconds when it is empty
+    (default: hook_wait_seconds in gateway mode, 0 otherwise)."""
+    fixed_now = now
     now = time.time() if now is None else now
     cfg = config.load()
+    if wait is None:
+        wait = cfg["hook_wait_seconds"] if cfg.mode == "gateway" and not dry else 0
+    deadline = time.monotonic() + wait
     store = Store()
     hs = store.read().state.get("hook") or {}
 
@@ -86,12 +107,24 @@ def tick(*, dry: bool = False, now: float | None = None) -> tuple[str, dict] | N
     else:
         alerts = _rest_alerts(cfg, store, hs, now, dry)
 
+    while True:
+        with store.transaction() as tx:
+            if dry:
+                items = [it for it in tx.queue if it.get("lease_until", 0) <= now]
+            else:
+                tx.drop_stale(cfg["stale_seconds"], now)
+                items = tx.lease_open(cfg["lease_seconds"], now)
+        if items or alerts or time.monotonic() >= deadline:
+            break
+        # Nothing yet: watch the queue (cheap, lock-free reads) until
+        # something arrives or the wait is over.
+        while time.monotonic() < deadline:
+            time.sleep(POLL_STEP)
+            now = time.time() if fixed_now is None else fixed_now
+            if store.read().has_open(now):
+                break
+
     with store.transaction() as tx:
-        if dry:
-            items = [it for it in tx.queue if it.get("lease_until", 0) <= now]
-        else:
-            tx.drop_stale(cfg["stale_seconds"], now)
-            items = tx.lease_open(cfg["lease_seconds"], now)
         # Repeat an alert only every ALERT_REPEAT seconds.
         sent = {k: v for k, v in (hs.get("alerts_sent") or {}).items()
                 if now - v < ALERT_REPEAT}
@@ -104,14 +137,18 @@ def tick(*, dry: bool = False, now: float | None = None) -> tuple[str, dict] | N
 
     if not items and not alerts:
         return None
+    guide_file = config.PACKAGE_DIR / "WORKER.md"
     payload = {
         "count": len(items),
-        "guide": str(config.PACKAGE_DIR / "WORKER.md"),
         "cli": str(config.PACKAGE_DIR / "bin" / "roche"),
-        "persona_file": cfg.persona_path(),
-        "items": [{k: v for k, v in it.items() if k not in ("lease_until", "queued_at")}
+        "items": [{k: v for k, v in it.items() if k not in INTERNAL_FIELDS}
                   for it in items],
         "alerts": alerts,
+        # Everything the worker needs, so it reads no file before replying.
+        "persona": _read(cfg.persona_path(), PERSONA_LIMIT),
+        "persona_file": cfg.persona_path(),
+        "guide": _read(str(guide_file), 64000),
+        "guide_file": str(guide_file),
     }
     if items:
         title = f"Discord: {len(items)} message(s) to answer"

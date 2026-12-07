@@ -32,13 +32,16 @@ Discord ──Gateway(WebSocket)──▶ roche run-gateway（常駐デーモン
                                        │
      Muse hook（5秒ごと）hooks/discord-wake.sh → roche hook-tick
        ・デーモンが落ちていれば再起動（gateway）／30秒ごとに巡回（rest）
-       ・未処理のトリガーをリースして、あればワーカーを起こす（なければ silent・トークン消費なし）
+       ・gateway では最大4秒キューを見張り、投入された瞬間にワーカーを起こす
+       ・payload に WORKER.md・人格・直前の発言（history）を同梱（なければ silent・トークン消費なし）
                                        ▼
-                     Muse ワーカーチャット（WORKER.md に従う）
-       persona を読む → roche context → roche typing → roche reply / skip
+                     Muse ワーカーチャット
+       payload だけを見て roche reply / skip（通常はコマンド1回）
+
+     その間、デーモンが「入力中…」を表示し続ける（返信されるまで、最大120秒）
 ```
 
-- 常駐デーモンは、トリガーの判定とキューへの投入だけを行います。返信の判断と送信は、必ず Muse のワーカーが行います。
+- 常駐デーモンは、トリガーの判定・キューへの投入・「入力中…」の表示だけを行います。返信の判断と送信は、必ず Muse のワーカーが行います。
 - キューの各項目には 10 分のリースが付きます。ワーカーが途中で止まった場合は、別のワーカーに渡し直されます。`roche reply` は同じ発言に二度返信しません。
 - デーモンが止まっていた間の発言は、再接続時に REST で取り戻します（バックフィル）。1 時間（`stale_seconds`）より古いトリガーは、返信せずに捨てます。
 - トークン拒否などの致命的なエラーで止まった場合、hook は再起動を繰り返さず、ワーカーに alert として知らせます。
@@ -54,6 +57,19 @@ Discord ──Gateway(WebSocket)──▶ roche run-gateway（常駐デーモン
 | スレッド | すべて | アクティブなスレッドのみ |
 
 Gateway の IDENTIFY では、トークンを JSON 本文に入れて送ります。Vault のサロゲートはヘッダー値の全体としてしか差し替えられないため、gateway モードでは実トークンをファイルに置く必要があります。
+
+## 返信の速さ
+
+ワーカーが返信するまでの手順を、できるだけ減らしています。
+
+| 工夫 | 内容 | 設定 |
+|---|---|---|
+| ワーカーの手順を1回に | wake payload に WORKER.md の本文・人格ファイルの本文・直前の発言（`history`）を入れるため、ワーカーはファイルを読まずに `roche reply` だけで返信できる | `history_size`（既定 10） |
+| 入力中表示 | トリガーをキューに入れた瞬間からデーモンが「入力中…」を出し、返信されるまで8秒ごとに出し直す。ワーカーの `typing` と待ち時間は不要 | `typing`、`typing_max_seconds` |
+| 即時起動 | gateway モードでは hook の1回の実行がキューを最大4秒見張るため、投入から約0.2秒でワーカーが起きる（5秒間隔の hook と合わせて常時見張る形） | `hook_wait_seconds`（hook の間隔より短く） |
+| 計測 | 返信ごとに「受信→投入（receive）」「投入→起動（wake）」「起動→送信（worker）」「合計（total）」の秒数を記録し、`roche status` の `latency` に直近50件の中央値と90パーセンタイルを表示 | — |
+
+`latency.worker` が大きい場合、残りの待ち時間はほぼ Muse のワーカー起動とモデルの応答時間です。Muse でワーカーチャットに速いモデルを選べるなら、それが次に効く対策です。
 
 ## トリガー規則
 
@@ -113,7 +129,7 @@ Gateway の IDENTIFY では、トークンを JSON 本文に入れて送りま�
 ## 開発とテスト
 
 ```bash
-cd tests && python3 -m unittest -v test_core test_gateway test_attachments
+cd tests && python3 -m unittest -v test_core test_gateway test_attachments test_speed
 ```
 
 テストでは、偽の Discord（REST サーバーと Gateway の WebSocket サーバー、`tests/fakes.py`）に対して次の項目を確かめます。
@@ -121,6 +137,7 @@ cd tests && python3 -m unittest -v test_core test_gateway test_attachments
 - トリガー判定、キューとリース、REST の巡回
 - `connect`（トークン保存、所有者の取得、intent の自動オン）、`reply` の一回性と秘密情報の検査
 - ファイル添付（multipart 送信、拒否されるファイル、権限不足時の案内）と、`doctor` の権限計算
+- 高速化（history の収集と REST での補完、デーモンの入力中表示、hook の見張り、遅延の記録）
 - Gateway の IDENTIFY・RESUME・バックフィル・致命的な close code・分割フレーム
 - hook スクリプトの wake / silent
 

@@ -3,9 +3,13 @@
   "auth": "token-file",
   "bot_user_id": "123456789012345678",
   "application_id": "123456789012345678",
-  "owner_ids": ["234567890123456789"],
+  "owner_ids": [
+    "234567890123456789"
+  ],
   "guild_ids": [],
-  "trigger_channel_ids": ["345678901234567890"],
+  "trigger_channel_ids": [
+    "345678901234567890"
+  ],
   "triggers": {
     "mention": true,
     "reply": true,
@@ -18,5 +22,12 @@
   "lease_seconds": 600,
   "stale_seconds": 3600,
   "max_reply_parts": 4,
-  "presence": {"status": "online", "activity": ""}
+  "presence": {
+    "status": "online",
+    "activity": ""
+  },
+  "history_size": 10,
+  "typing": true,
+  "typing_max_seconds": 120,
+  "hook_wait_seconds": 4
 }

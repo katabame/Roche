@@ -177,7 +177,9 @@ class HookTest(RocheTestCase):
         title, payload = hook.tick(now=now + 31)
         self.assertEqual(payload["count"], 1)
         self.assertEqual(payload["items"][0]["message_id"], m["id"])
-        self.assertTrue(payload["guide"].endswith("WORKER.md"))
+        self.assertTrue(payload["guide_file"].endswith("WORKER.md"))
+        self.assertIn("Roche reply worker", payload["guide"])
+        self.assertNotIn("lease_until", payload["items"][0])
         self.assertIsNone(hook.tick(now=now + 40))   # leased to the woken worker
         title, payload = hook.tick(now=now + 31 + 601)
         self.assertEqual(payload["count"], 1)        # lease ran out: handed out again
@@ -219,17 +221,17 @@ class GatewayHookTest(RocheTestCase):
         title, payload = hook.tick()
         self.assertEqual(payload["count"], 0)
         self.assertIn("rejected the bot token", payload["alerts"][0])
-        self.assertIsNone(hook.tick())  # the same alert is not repeated at once
+        self.assertIsNone(hook.tick(wait=0))  # the same alert is not repeated at once
 
     def test_stopped_on_purpose_is_not_restarted(self):
         from unittest import mock
         gateway.write_status(state="stopped", pid=None, disabled=True)
         with mock.patch("roche.daemon.start") as start:
-            self.assertIsNone(hook.tick())
+            self.assertIsNone(hook.tick(wait=0))
             start.assert_not_called()
         gateway.write_status(disabled=False)
         with mock.patch("roche.daemon.start") as start:
-            hook.tick()
+            hook.tick(wait=0)
             start.assert_called_once()
 
 

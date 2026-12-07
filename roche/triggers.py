@@ -73,8 +73,25 @@ def message_epoch(msg: dict) -> float:
     return ((int(msg["id"]) >> 22) + 1420070400000) / 1000
 
 
+def compact(msg: dict, bot_id: str) -> dict:
+    """A message as the worker sees it in ``history`` and ``roche context``."""
+    a = msg.get("author") or {}
+    ref = msg.get("referenced_message") or {}
+    return {
+        "id": str(msg["id"]),
+        "author": a.get("global_name") or a.get("username"),
+        "author_id": str(a.get("id", "")),
+        "you": str(a.get("id", "")) == bot_id,
+        "bot": bool(a.get("bot")),
+        "content": (msg.get("content") or "")[:800],
+        "reply_to": ref.get("id") or (msg.get("message_reference") or {}).get("message_id"),
+        "attachments": [x.get("filename") for x in msg.get("attachments") or []],
+        "timestamp": msg.get("timestamp"),
+    }
+
+
 def build_item(msg: dict, cfg, kind: str, *, channel_name: str,
-               guild_id: str | None, now: float) -> dict:
+               guild_id: str | None, now: float, history: list | None = None) -> dict:
     author = _person(msg.get("author") or {})
     ref = msg.get("referenced_message")
     item = {
@@ -94,6 +111,8 @@ def build_item(msg: dict, cfg, kind: str, *, channel_name: str,
         ],
         "reply_to": None,
         "timestamp": msg.get("timestamp"),
+        "history": list(history or [])[-cfg["history_size"]:] if cfg["history_size"] else [],
+        "created_at": message_epoch(msg),
         "queued_at": now,
         "lease_until": 0,
     }
@@ -108,9 +127,12 @@ def build_item(msg: dict, cfg, kind: str, *, channel_name: str,
 
 def ingest(store, cfg, bot_id: str, msg: dict, *, channel_name: str,
            guild_id: str | None, is_dm: bool, parent_id: str | None = None,
-           now: float | None = None) -> dict | None:
+           now: float | None = None, history=None) -> dict | None:
     """Record ``msg`` as seen and enqueue it when it is a trigger.
-    Returns the new queue item, or None."""
+    Returns the new queue item, or None.
+
+    ``history``: the compact messages before ``msg`` (oldest first), or a
+    callable returning them, called (outside the lock) only for a trigger."""
     now = time.time() if now is None else now
     kind = classify(msg, cfg, bot_id, is_dm=is_dm, guild_id=guild_id,
                     parent_id=parent_id)
@@ -119,6 +141,11 @@ def ingest(store, cfg, bot_id: str, msg: dict, *, channel_name: str,
         tx.mark_seen(str(msg["channel_id"]), str(msg["id"]))
         if not kind or not fresh:
             return None
-        item = build_item(msg, cfg, kind, channel_name=channel_name,
-                          guild_id=guild_id, now=now)
+        if tx.is_known(str(msg["id"])):
+            return None
+    if callable(history):
+        history = history()
+    item = build_item(msg, cfg, kind, channel_name=channel_name,
+                      guild_id=guild_id, now=now, history=history)
+    with store.transaction() as tx:
         return item if tx.enqueue(item) else None

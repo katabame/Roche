@@ -14,6 +14,7 @@ status that the hook reports instead of restarting in a loop.
 from __future__ import annotations
 
 import asyncio
+import collections
 import json
 import logging
 import os
@@ -85,6 +86,11 @@ class Gateway:
         self.guild_names: dict[str, str] = {}
         self._acked = True
         self._stop = asyncio.Event()
+        # Recent messages per channel (compact rows), for each trigger's
+        # history. A channel is "primed" once filled from REST.
+        self.recent: dict[str, collections.deque] = {}
+        self.primed: set[str] = set()
+        self._typing: dict[str, asyncio.Future] = {}
 
     # -- lifecycle --------------------------------------------------------
     def stop(self) -> None:
@@ -271,15 +277,74 @@ class Gateway:
 
     async def _message(self, m: dict, *, guild_id: str | None = None) -> None:
         gid = str(m.get("guild_id") or guild_id or "") or None
+        cid = str(m["channel_id"])
         author = m.get("author") or {}
-        name, parent, is_dm = self._where(str(m["channel_id"]), gid, author)
+        name, parent, is_dm = self._where(cid, gid, author)
         if is_dm and str(author.get("id")) != self.bot_id and not author.get("bot"):
-            await asyncio.to_thread(self._remember_dm, str(m["channel_id"]), author)
+            await asyncio.to_thread(self._remember_dm, cid, author)
+        size = self.cfg["history_size"]
+        buf = self.recent.setdefault(cid, collections.deque(maxlen=max(size, 1)))
+        before = list(buf)
+        buf.append(triggers.compact(m, self.bot_id))
+
+        def history():
+            # Called only for a trigger. A channel heard only since the
+            # daemon started may be missing older lines: fill it once.
+            if not size or cid in self.primed or len(before) >= size:
+                return before
+            try:
+                rows = self.client.get(f"/channels/{cid}/messages",
+                                       before=str(m["id"]), limit=size) or []
+            except rest.DiscordError:
+                return before
+            self.primed.add(cid)
+            older = [triggers.compact(x, self.bot_id)
+                     for x in sorted(rows, key=lambda x: int(x["id"]))]
+            merged = {r["id"]: r for r in older + before}
+            rows = sorted(merged.values(), key=lambda r: int(r["id"]))[-size:]
+            buf.clear()
+            buf.extend(rows + [triggers.compact(m, self.bot_id)])
+            return rows
+
         item = await asyncio.to_thread(
             triggers.ingest, self.store, self.cfg, self.bot_id, m,
-            channel_name=name, guild_id=gid, is_dm=is_dm, parent_id=parent)
+            channel_name=name, guild_id=gid, is_dm=is_dm, parent_id=parent,
+            history=history)
         if item:
-            log.info("queued %s %s in %s", item["kind"], item["message_id"], item["channel_id"])
+            log.info("queued %s %s in %s", item["kind"], item["message_id"], cid)
+            self._start_typing(cid)
+
+    # -- typing while the worker drafts -----------------------------------
+    def _start_typing(self, cid: str) -> None:
+        if not self.cfg["typing"] or cid in self._typing:
+            return
+        self._typing[cid] = asyncio.ensure_future(self._typing_loop(cid))
+
+    def _channel_waiting(self, cid: str) -> bool:
+        return any(it["channel_id"] == cid for it in self.store.read().queue)
+
+    async def _typing_loop(self, cid: str) -> None:
+        """Keep "typing..." up (Discord shows it ~10 s per call) while a
+        trigger in the channel is open, for at most typing_max_seconds.
+        Discord clears it by itself when the reply arrives."""
+        deadline = time.monotonic() + self.cfg["typing_max_seconds"]
+        try:
+            while time.monotonic() < deadline:
+                if not await asyncio.to_thread(self._channel_waiting, cid):
+                    return
+                try:
+                    await asyncio.to_thread(self.client.post, f"/channels/{cid}/typing")
+                except rest.DiscordError as e:
+                    log.info("typing refused in %s: HTTP %s", cid, e.status)
+                    return
+                for _ in range(8):
+                    await asyncio.sleep(1)
+                    if not await asyncio.to_thread(self._channel_waiting, cid):
+                        return
+        except Exception:  # noqa: BLE001 - typing must never hurt the session
+            log.exception("typing loop failed")
+        finally:
+            self._typing.pop(cid, None)
 
     def _remember_dm(self, channel_id: str, author: dict) -> None:
         with self.store.transaction() as tx:

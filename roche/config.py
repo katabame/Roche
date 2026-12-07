@@ -50,6 +50,17 @@ DEFAULTS: dict = {
     "max_reply_parts": 4,
     # gateway mode: how the bot shows in the member list.
     "presence": {"status": "online", "activity": ""},
+    # Messages before each trigger handed to the worker as "history", so it
+    # rarely needs `roche context` (0 turns it off).
+    "history_size": 10,
+    # Show "typing..." from the moment a trigger is queued until it is
+    # answered (at most typing_max_seconds), without a worker step.
+    "typing": True,
+    "typing_max_seconds": 120,
+    # gateway mode: each hook run keeps watching the queue this long, so a
+    # trigger wakes the worker within ~0.2 s instead of at the next run.
+    # Keep it below the hook's interval.
+    "hook_wait_seconds": 4,
 }
 
 MODES = ("gateway", "rest")
@@ -144,6 +155,13 @@ def validate(cfg: dict) -> list[str]:
         val = cfg.get(key)
         if not isinstance(val, int) or isinstance(val, bool) or val < low:
             errors.append(f"{key} must be an integer >= {low}")
+    for key, low, high in (("history_size", 0, 50), ("typing_max_seconds", 10, 600),
+                           ("hook_wait_seconds", 0, 55)):
+        val = cfg.get(key)
+        if not isinstance(val, int) or isinstance(val, bool) or not low <= val <= high:
+            errors.append(f"{key} must be an integer from {low} to {high}")
+    if not isinstance(cfg.get("typing"), bool):
+        errors.append("typing must be true or false")
     pres = cfg.get("presence") or {}
     if pres.get("status") not in PRESENCE_STATUSES:
         errors.append(f"presence.status must be one of {PRESENCE_STATUSES}")

@@ -37,7 +37,7 @@ import time
 import urllib.parse
 from pathlib import Path
 
-from roche import __version__, config, daemon, rest
+from roche import __version__, config, daemon, rest, triggers
 from roche.store import Store
 
 DISCORD_LIMIT = 2000
@@ -178,22 +178,8 @@ def cmd_context(cfg, args):
         cid = queued(store, args.message_id)["channel_id"]
     msgs = client_for(cfg).get(f"/channels/{cid}/messages",
                                before=args.message_id, limit=args.limit) or []
-    bot_id = cfg["bot_user_id"]
-    rows = []
-    for m in sorted(msgs, key=lambda m: int(m["id"])):
-        a = m.get("author") or {}
-        ref = m.get("referenced_message") or {}
-        rows.append({
-            "id": m["id"],
-            "author": a.get("global_name") or a.get("username"),
-            "author_id": a.get("id"),
-            "you": str(a.get("id")) == bot_id,
-            "bot": bool(a.get("bot")),
-            "content": (m.get("content") or "")[:800],
-            "reply_to": ref.get("id"),
-            "attachments": [x.get("filename") for x in m.get("attachments") or []],
-            "timestamp": m.get("timestamp"),
-        })
+    rows = [triggers.compact(m, cfg["bot_user_id"])
+            for m in sorted(msgs, key=lambda m: int(m["id"]))]
     out(rows)
 
 
@@ -250,6 +236,8 @@ def cmd_reply(cfg, args):
         out(res)
         return 1
     with store.transaction() as tx:
+        current = tx.find(item["message_id"]) or item
+        tx.record_latency(current, time.time())
         tx.settle(item["message_id"])
         tx.state["replies_sent"] = tx.state.get("replies_sent", 0) + 1
     out({"status": "sent", "channel_id": item["channel_id"], "message_ids": sent,
@@ -483,6 +471,7 @@ def cmd_status(cfg, args):
         "replies_sent": snap.state.get("replies_sent", 0),
         "hook_last_tick_ago": (round(time.time() - hook["last_tick"])
                                if hook.get("last_tick") else None),
+        "latency": latency_summary(snap.state.get("latency") or []),
     }
     if cfg.mode == "gateway":
         st = daemon.status()
@@ -493,6 +482,26 @@ def cmd_status(cfg, args):
         last = snap.state.get("last_poll")
         info["last_poll_ago"] = round(time.time() - last) if last else None
     out(info)
+
+
+def latency_summary(rows: list[dict], last: int = 50) -> dict | None:
+    """Median and 90th percentile, in seconds, of the last answers:
+    receive (message -> queue), wake (queue -> worker woken),
+    worker (woken -> reply sent) and total."""
+    rows = rows[-last:]
+    if not rows:
+        return None
+
+    def pct(values, q):
+        values = sorted(values)
+        return round(values[min(len(values) - 1, int(q * len(values)))], 1)
+
+    out = {"replies": len(rows)}
+    for key in ("receive", "wake", "worker", "total"):
+        vals = [r[key] for r in rows if isinstance(r.get(key), (int, float))]
+        if vals:
+            out[key] = {"median": pct(vals, 0.5), "p90": pct(vals, 0.9)}
+    return out
 
 
 def cmd_run_gateway(cfg, args):

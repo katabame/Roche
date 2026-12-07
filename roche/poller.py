@@ -110,10 +110,30 @@ def poll(cfg, client: rest.Client, store, *, init: bool = False,
                 stats["errors"].append(f"{label}: HTTP {e.status}")
             continue
         stats["fetched"] += 1
-        for m in msgs:
+        queued_here = False
+        for i, m in enumerate(msgs):
+            def history(i=i, m=m, cid=cid):
+                size = cfg["history_size"]
+                rows = [triggers.compact(x, bot_id) for x in msgs[:i]]
+                if size and len(rows) < size:
+                    try:
+                        older = client.get(f"/channels/{cid}/messages",
+                                           before=str(m["id"]), limit=size) or []
+                        rows = [triggers.compact(x, bot_id)
+                                for x in sorted(older, key=lambda x: int(x["id"]))]
+                    except rest.DiscordError:
+                        pass
+                return rows[-size:] if size else []
+
             if triggers.ingest(store, cfg, bot_id, m, channel_name=label, guild_id=gid,
-                               is_dm=is_dm, parent_id=parent, now=now):
+                               is_dm=is_dm, parent_id=parent, now=now, history=history):
                 stats["queued"] += 1
+                queued_here = True
+        if queued_here and cfg["typing"]:
+            try:
+                client.post(f"/channels/{cid}/typing")
+            except rest.DiscordError:
+                pass
 
     with store.transaction() as tx:
         tx.state["forbidden"] = {k: v for k, v in forbidden.items()
