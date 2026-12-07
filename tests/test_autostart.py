@@ -146,3 +146,19 @@ class BootRespectsStopTest(RocheTestCase):
             os.environ.pop("ROCHE_LAUNCHED_BY", None)
         log = (Path(self.tmp) / "daemon.log").read_text()
         self.assertIn("stopped on purpose", log)
+
+
+class CleanStopTest(RocheTestCase):
+    def test_stop_while_reconnecting_is_not_a_crash(self):
+        """SIGTERM during the reconnect backoff: the next start is a plain start."""
+        gateway.write_status(state="reconnecting", pid=os.getpid())
+
+        async def fake_run_forever(self):
+            return 0  # stopped during the backoff, outside any session
+
+        with mock.patch.object(gateway.Gateway, "run_forever", fake_run_forever):
+            self.assertEqual(gateway.run(config.load()), 0)
+        st = daemon.status()
+        self.assertEqual(st["state"], "stopped")
+        reason, _, _ = gateway.start_record(st, time.time(), st.get("boot"))
+        self.assertEqual(reason, "start")

@@ -529,5 +529,9 @@ def run(cfg) -> int:
         details.append(f"offline ~{offline} s")
     log.info("gateway daemon starting (%s)", ", ".join(details))
     code = asyncio.run(main())
+    if code == 0:
+        # Also when stopped while waiting to reconnect, outside a session:
+        # the next start must not take this for a crash.
+        write_status(state="stopped")
     log.info("gateway daemon exiting with %d", code)
     return code
