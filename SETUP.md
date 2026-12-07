@@ -151,8 +151,11 @@ roche config set persona_file ~/.roche/persona.md
 
 ```bash
 roche start
+roche autostart install
 roche doctor
 ```
+
+`roche autostart install` は、VM の起動時にデーモンを自動で立ち上げる systemd サービス（`/etc/systemd/system/roche.service`）を登録し、動いているデーモンを systemd の管理下に移します。パスワードなしの `sudo` が必要です。`PROBLEM` が出て登録できなかった場合はそのまま進んで構いません。その場合も、VM の再起動後は hook が最初に動いた時点でデーモンが起動します。
 
 ### rest の場合
 
@@ -178,4 +181,5 @@ roche doctor
 - 設定の変更：`CONNECTOR.md` の「Settings」を見て `roche config set ...` を実行します。gateway モードでは、そのあと `roche restart` が必要です。
 - 不具合：`roche doctor` と `README.md` のトラブルシューティングを見ます。
 - 更新：`git -C ~/workspace/custom-connectors/custom.discord-bot pull` → `bin/install.sh` → `roche restart`
+- v0.3 より前からの環境では、更新後に `roche autostart install` を1回実行します（VM の再起動後すぐにオンラインに戻るようになります）。
 - 高速化対応版（v0.2）より前に hook を登録した場合は、hook の起動プロンプトを手順 6 の新しい文面に差し替えます。古い文面のままでも動きますが、毎回 WORKER.md を読みにいくぶん返信が遅くなります。

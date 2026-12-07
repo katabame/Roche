@@ -46,6 +46,15 @@ Discord ──Gateway(WebSocket)──▶ roche run-gateway（常駐デーモン
 - デーモンが止まっていた間の発言は、再接続時に REST で取り戻します（バックフィル）。1 時間（`stale_seconds`）より古いトリガーは、返信せずに捨てます。
 - トークン拒否などの致命的なエラーで止まった場合、hook は再起動を繰り返さず、ワーカーに alert として知らせます。
 
+### VM の再起動への備え
+
+Muse の VM は不定期に再起動されます。その間 Bot はオフラインになりますが、次の仕組みでできるだけ早く戻ります。
+
+- **起動時の自動起動（`roche autostart install`）**：systemd のシステムサービス `roche.service` を登録し、VM の起動と同時にデーモンを立ち上げます。異常終了したときも systemd が再起動します。Muse の VM には cron もユーザー用 systemd もないため、パスワードなしの `sudo` で登録します。登録が消えた場合は hook が登録し直します。
+- **hook による再起動**：自動起動が使えない環境でも、hook が最初に動いた時点でデーモンを起動します（VM の起動から約2〜3分）。VM が再起動したら、それまでの再起動待ちの間隔はリセットします。
+- **取りこぼし防止**：停止中に届いた発言は、復帰時に取り込んで返信します。
+- **記録**：`roche status` の `daemon.recent_starts` に、起動の理由とその前のオフライン時間を残します。
+
 ### 2つのモードの違い
 
 | | gateway（既定） | rest |
@@ -94,7 +103,7 @@ Gateway の IDENTIFY では、トークンを JSON 本文に入れて送りま�
 |---|---|
 | ワーカー | `context`、`typing`、`reply`（`--file` で画像などを添付）、`react`、`skip`、`queue` |
 | セットアップ | `connect`、`wait-invite`、`config show/set`、`doctor` |
-| 常駐管理 | `start`、`stop`、`restart`、`status`、`run-gateway`、`poll`、`hook-tick` |
+| 常駐管理 | `start`、`stop`、`restart`、`status`、`autostart install/remove/status`、`run-gateway`、`poll`、`hook-tick` |
 | Bot としての操作 | `me`、`guilds`、`channels`、`messages`、`post`、`dm` |
 
 設定項目の全体は [config.example.json](config.example.json) と `roche/config.py` の `DEFAULTS` を参照してください。
@@ -123,13 +132,14 @@ Gateway の IDENTIFY では、トークンを JSON 本文に入れて送りま�
 | 画像を送れない（403、`hint` に Attach Files） | Bot のロールに「ファイルを添付」権限がない。Attach Files 対応前に招待したサーバーでは、サーバー設定 → ロール → Bot のロールで「ファイルを添付」をオンにするか、`roche connect` が表示する新しいリンクで招待し直す。`roche doctor` でサーバーごと・専用チャンネルごとに確認できる |
 | 何も反応しない | hook が無効になっている（`doctor` の hook 行）。`roche status` の `daemon.state`、`~/.roche/daemon.log`、`~/.roche/hook.err` を確認 |
 | 同じトリガーで何度もワーカーが起きる | ワーカーが `reply` / `skip` で項目を終えていない。ワーカーチャットが WORKER.md を読んでいるか確認 |
+| ときどきオフラインになる | 多くは Muse の VM の再起動。`roche status` の `daemon.recent_starts` で、各起動の理由（`vm-reboot`：VM の再起動、`crash`：デーモンが異常終了、`start`：手動・更新）と、その前のオフライン時間の目安（`offline_seconds`、誤差は約40秒）が分かる。VM 再起動の後は、`roche autostart install` 済みなら起動と同時に、未登録なら hook が最初に動いた時点でデーモンが起動する。停止中に届いた発言は復帰時に取り込んで返信する |
 | `roche stop` 後に動かない | 意図的な停止として記録されている。`roche start` で再開 |
 | 投稿が失敗したか分からない | 再送する前に `roche messages <channel_id> 5` で確認（`reply` は nonce で重複を防いでいる） |
 
 ## 開発とテスト
 
 ```bash
-cd tests && python3 -m unittest -v test_core test_gateway test_attachments test_speed
+cd tests && python3 -m unittest -v test_core test_gateway test_attachments test_speed test_autostart
 ```
 
 テストでは、偽の Discord（REST サーバーと Gateway の WebSocket サーバー、`tests/fakes.py`）に対して次の項目を確かめます。
@@ -138,6 +148,7 @@ cd tests && python3 -m unittest -v test_core test_gateway test_attachments test_
 - `connect`（トークン保存、所有者の取得、intent の自動オン）、`reply` の一回性と秘密情報の検査
 - ファイル添付（multipart 送信、拒否されるファイル、権限不足時の案内）と、`doctor` の権限計算
 - 高速化（history の収集と REST での補完、デーモンの入力中表示、hook の見張り、遅延の記録）
+- VM 再起動への備え（起動理由の記録、再起動待ちのリセット、systemd サービスの登録と自己修復）
 - Gateway の IDENTIFY・RESUME・バックフィル・致命的な close code・分割フレーム
 - hook スクリプトの wake / silent
 
@@ -151,7 +162,7 @@ cd tests && python3 -m unittest -v test_core test_gateway test_attachments test_
 | `skill/` | Muse 用スキル |
 | `bin/roche`、`bin/install.sh` | CLI とインストーラ |
 | `hooks/discord-wake.sh` | Muse hook（`$HATCH_HOOK_RUNTIME` の `wake` / `silent` / `log` を使う） |
-| `roche/` | 本体（`gateway.py` 常駐デーモン、`wsclient.py` WebSocket、`rest.py`、`poller.py`、`hook.py`、`store.py`、`triggers.py`、`cli.py`、`doctor.py`、`perms.py` 権限計算） |
+| `roche/` | 本体（`gateway.py` 常駐デーモン、`wsclient.py` WebSocket、`rest.py`、`poller.py`、`hook.py`、`store.py`、`triggers.py`、`cli.py`、`doctor.py`、`perms.py` 権限計算、`autostart.py` systemd 登録） |
 | `~/.roche/` | 実行時データ：`config.json`、`token`、`queue.json`、`state.json`、`daemon.json`、`daemon.log` |
 
 ## 参考

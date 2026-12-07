@@ -33,6 +33,12 @@ ALERT_REPEAT = 6 * 3600
 def _gateway_alerts(hs: dict, now: float, dry: bool) -> list[str]:
     alerts = []
     restart = hs.setdefault("restart", {"next": 0, "fails": 0})
+    boot = daemon.boot_id()
+    if boot and restart.get("boot") != boot:
+        # The VM was restarted: whatever backoff the last boot built up,
+        # bring the daemon back on this very run.
+        restart.update(next=0, fails=0, boot=boot)
+    alerts += _heal_autostart(hs, boot, dry)
     if daemon.alive_pid():
         if restart["fails"] and now >= restart["next"]:
             restart.update(next=0, fails=0)
@@ -54,13 +60,36 @@ def _gateway_alerts(hs: dict, now: float, dry: bool) -> list[str]:
     fails = restart["fails"] + 1
     restart.update(fails=fails, next=now + RESTART_BACKOFF[min(fails, len(RESTART_BACKOFF) - 1)])
     try:
-        daemon.start()
+        daemon.launch()
     except OSError as e:
         alerts.append(f"Could not start the gateway daemon: {e}")
     if fails >= 4:
         alerts.append(f"The gateway daemon keeps stopping ({fails} restarts). "
                       "Read ~/.roche/daemon.log and run `roche doctor`.")
     return alerts
+
+
+def _heal_autostart(hs: dict, boot: str, dry: bool) -> list[str]:
+    """If autostart is on but its unit is gone (a VM whose /etc is reset),
+    install it again, once per boot."""
+    from roche import autostart
+
+    try:
+        wanted = config.load()["autostart"]
+    except config.ConfigError:
+        return []
+    if not wanted or dry or autostart.unit_path().exists():
+        return []
+    if hs.get("autostart_healed_boot") == boot:
+        return []
+    hs["autostart_healed_boot"] = boot
+    try:
+        autostart.install()
+        log.info("re-installed the autostart unit")
+        return []
+    except (autostart.AutostartError, OSError) as e:
+        return [f"Could not re-install the autostart unit: {e}. "
+                "Run `roche autostart install`, or `roche config set autostart false`."]
 
 
 def _rest_alerts(cfg, store: Store, hs: dict, now: float, dry: bool) -> list[str]:

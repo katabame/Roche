@@ -127,7 +127,8 @@ def build_item(msg: dict, cfg, kind: str, *, channel_name: str,
 
 def ingest(store, cfg, bot_id: str, msg: dict, *, channel_name: str,
            guild_id: str | None, is_dm: bool, parent_id: str | None = None,
-           now: float | None = None, history=None) -> dict | None:
+           now: float | None = None, history=None,
+           backfilled: bool = False) -> dict | None:
     """Record ``msg`` as seen and enqueue it when it is a trigger.
     Returns the new queue item, or None.
 
@@ -147,5 +148,7 @@ def ingest(store, cfg, bot_id: str, msg: dict, *, channel_name: str,
         history = history()
     item = build_item(msg, cfg, kind, channel_name=channel_name,
                       guild_id=guild_id, now=now, history=history)
+    if backfilled:
+        item["backfilled"] = True  # sent while the daemon was down
     with store.transaction() as tx:
         return item if tx.enqueue(item) else None

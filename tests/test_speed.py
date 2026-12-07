@@ -194,3 +194,49 @@ class RestSpeedTest(RocheTestCase):
         self.assertEqual([h["content"] for h in items[trigger["id"]]["history"]],
                          ["earlier", "first"])
         self.assertEqual(len(typing_posts(self.fake, TRIGGER_CH)), 1)
+
+
+class OfflineRecoveryTest(RocheTestCase):
+    def test_reboot_resets_restart_backoff(self):
+        from unittest import mock
+        with Store().transaction() as tx:
+            tx.state["hook"] = {"restart": {"next": time.time() + 600, "fails": 6,
+                                            "boot": "old-boot"}}
+        with mock.patch("roche.daemon.boot_id", return_value="new-boot"), \
+                mock.patch("roche.daemon.start") as start:
+            hook.tick(wait=0)
+            start.assert_called_once()
+        restart = Store().read().state["hook"]["restart"]
+        self.assertEqual((restart["boot"], restart["fails"]), ("new-boot", 1))
+        with mock.patch("roche.daemon.boot_id", return_value="new-boot"), \
+                mock.patch("roche.daemon.start") as start:
+            hook.tick(wait=0)  # same boot: the backoff applies again
+            start.assert_not_called()
+
+    def test_start_reasons(self):
+        now = 1_000_000.0
+        reason, offline, starts = gateway.start_record({}, now, "b1")
+        self.assertEqual((reason, offline), ("start", None))
+        alive = {"state": "ready", "boot": "b1", "updated": now - 40, "starts": starts}
+        reason, offline, starts2 = gateway.start_record(alive, now, "b1")
+        self.assertEqual((reason, offline), ("crash", 40))
+        reason, offline, _ = gateway.start_record(alive, now + 100, "b2")
+        self.assertEqual((reason, offline), ("vm-reboot", 140))
+        stopped = dict(alive, state="stopped")
+        self.assertEqual(gateway.start_record(stopped, now, "b1")[0], "start")
+        self.assertEqual(len(starts2), 2)
+
+    def test_backfilled_and_skewed_latency(self):
+        with Store().transaction() as tx:
+            t = time.time()
+            tx.record_latency({"kind": "mention", "created_at": t + 0.7, "queued_at": t,
+                               "woken_at": t + 0.2}, t + 5)
+            tx.record_latency({"kind": "mention", "created_at": t - 300, "queued_at": t,
+                               "woken_at": t + 0.2, "backfilled": True}, t + 5)
+            rows = tx.state["latency"]
+        self.assertEqual(rows[0]["receive"], 0)
+        from roche import cli
+        summary = cli.latency_summary(rows)
+        self.assertEqual(summary["replies"], 1)
+        self.assertEqual(summary["backfilled"], 1)
+        self.assertLess(summary["total"]["p90"], 10)

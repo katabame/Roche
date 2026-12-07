@@ -14,6 +14,7 @@ Setup and operations:
   wait-invite [--timeout S]          wait until the bot joins a server
   config show | set KEY VALUE        read or change ~/.roche/config.json
   start | stop | restart | status    the gateway daemon (gateway mode)
+  autostart install|remove|status    start the daemon at VM boot (systemd)
   run-gateway                        run the daemon in the foreground
   poll [--init]                      one REST pass (rest mode)
   hook-tick [--dry]                  what the Muse hook runs
@@ -444,10 +445,51 @@ def cmd_start(cfg, args):
     if pid:
         out({"status": "already running", "pid": pid})
         return 0
-    daemon.start()
-    st = daemon.wait_ready(args.wait)
+    old = daemon.status().get("pid")
+    daemon.launch()
+    st = daemon.wait_new(old, args.wait)
     out({"status": st.get("state"), "pid": st.get("pid"), "fatal": st.get("fatal"),
          "user": st.get("user")})
+    return 0 if st.get("state") == "ready" else 1
+
+
+def cmd_autostart(cfg, args):
+    from roche import autostart
+
+    if args.action == "status":
+        out(autostart.state())
+        return 0
+    if args.action == "remove":
+        autostart.remove()
+        raw = _raw_config()
+        raw["autostart"] = False
+        config.save(raw)
+        out({"autostart": "removed", **autostart.state()})
+        return 0
+    if cfg.mode != "gateway":
+        raise Usage("autostart is for gateway mode (rest mode has no daemon)")
+    try:
+        autostart.install()
+    except autostart.AutostartError as e:
+        print(f"PROBLEM: {e}")
+        print("autostart needs passwordless sudo and systemd as PID 1; without it the "
+              "hook still restarts the daemon after a reboot.")
+        return 1
+    raw = _raw_config()
+    raw["autostart"] = True
+    config.save(raw)
+    if args.no_start:
+        out({"autostart": "installed", **autostart.state()})
+        return 0
+    # Hand the running daemon over to systemd, which then supervises it.
+    old = daemon.status().get("pid")
+    daemon.stop(disable=False)
+    from roche.gateway import write_status
+    write_status(disabled=False)
+    autostart.start_service()
+    st = daemon.wait_new(old, args.wait)
+    out({"autostart": "installed", **autostart.state(), "daemon": st.get("state"),
+         "pid": st.get("pid")})
     return 0 if st.get("state") == "ready" else 1
 
 
@@ -475,9 +517,19 @@ def cmd_status(cfg, args):
     }
     if cfg.mode == "gateway":
         st = daemon.status()
+        up = daemon.vm_uptime()
         info["daemon"] = {"running": daemon.alive_pid() is not None,
                           "state": st.get("state"), "fatal": st.get("fatal"),
-                          "user": st.get("user")}
+                          "user": st.get("user"),
+                          "started": _utc(st.get("started")),
+                          "vm_uptime_seconds": round(up) if up is not None else None,
+                          # Why the daemon (re)started lately, and for how long
+                          # the bot was offline before each start.
+                          "recent_starts": [dict(s, at=_utc(s.get("at")))
+                                            for s in (st.get("starts") or [])[-10:]]}
+        from roche import autostart
+        if cfg["autostart"] or autostart.unit_path().exists():
+            info["autostart"] = autostart.state()
     else:
         last = snap.state.get("last_poll")
         info["last_poll_ago"] = round(time.time() - last) if last else None
@@ -489,19 +541,29 @@ def latency_summary(rows: list[dict], last: int = 50) -> dict | None:
     receive (message -> queue), wake (queue -> worker woken),
     worker (woken -> reply sent) and total."""
     rows = rows[-last:]
-    if not rows:
+    backfilled = sum(1 for r in rows if r.get("backfilled"))
+    # Messages sent while the daemon was down measure the downtime, not
+    # Roche's speed: count them, but keep them out of the figures.
+    rows = [r for r in rows if not r.get("backfilled")]
+    if not rows and not backfilled:
         return None
 
     def pct(values, q):
         values = sorted(values)
         return round(values[min(len(values) - 1, int(q * len(values)))], 1)
 
-    out = {"replies": len(rows)}
+    out = {"replies": len(rows), "backfilled": backfilled}
     for key in ("receive", "wake", "worker", "total"):
         vals = [r[key] for r in rows if isinstance(r.get(key), (int, float))]
         if vals:
             out[key] = {"median": pct(vals, 0.5), "p90": pct(vals, 0.9)}
     return out
+
+
+def _utc(ts) -> str | None:
+    if not ts:
+        return None
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(ts))
 
 
 def cmd_run_gateway(cfg, args):
@@ -585,6 +647,11 @@ def build_parser() -> argparse.ArgumentParser:
     for name, fn in (("start", cmd_start), ("restart", cmd_restart)):
         add(name, fn, f"{name} the gateway daemon").add_argument("--wait", type=float, default=30)
     add("stop", cmd_stop, "stop the gateway daemon")
+    sp = add("autostart", cmd_autostart, "start the daemon at VM boot (systemd)")
+    sp.add_argument("action", choices=("install", "remove", "status"))
+    sp.add_argument("--no-start", action="store_true",
+                    help="install only; leave the running daemon alone")
+    sp.add_argument("--wait", type=float, default=30)
     add("status", cmd_status, "show status")
     add("run-gateway", cmd_run_gateway, "run the gateway daemon in the foreground")
     add("poll", cmd_poll, "one REST polling pass").add_argument("--init", action="store_true")

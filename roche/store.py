@@ -27,7 +27,8 @@ from roche import config
 HANDLED_KEEP = 1000
 LATENCY_KEEP = 200
 # Fields the store keeps on an item that the worker does not need.
-INTERNAL_FIELDS = ("lease_until", "queued_at", "woken_at", "wakes", "created_at")
+INTERNAL_FIELDS = ("lease_until", "queued_at", "woken_at", "wakes", "created_at",
+                   "backfilled")
 
 
 def _read_json(path: Path, default):
@@ -107,9 +108,15 @@ class Tx:
         created = item.get("created_at") or item.get("queued_at") or sent_at
         queued = item.get("queued_at") or created
         woken = item.get("woken_at") or queued
+        # The VM clock and Discord's can differ by a second or so: never
+        # report a negative time.
         row = {"kind": item.get("kind"), "at": round(sent_at),
-               "receive": round(queued - created, 2), "wake": round(woken - queued, 2),
-               "worker": round(sent_at - woken, 2), "total": round(sent_at - created, 2)}
+               "receive": round(max(queued - created, 0), 2),
+               "wake": round(max(woken - queued, 0), 2),
+               "worker": round(max(sent_at - woken, 0), 2),
+               "total": round(max(sent_at - created, 0), 2)}
+        if item.get("backfilled"):
+            row["backfilled"] = True
         lat = self.state.setdefault("latency", [])
         lat.append(row)
         del lat[:-LATENCY_KEEP]

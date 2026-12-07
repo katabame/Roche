@@ -99,7 +99,9 @@ roche restart                              # gateway mode: apply the change
 
 - Find a channel's id with `roche guilds` and `roche channels <guild_id>`. Never ask the owner for ids, Developer Mode or JSON.
 
-- `roche stop` stops the daemon and keeps the hook from restarting it until `roche start`.
+- `roche stop` stops the daemon and keeps the hook from restarting it until `roche start`, also across VM restarts.
+
+- `roche autostart install` registers a systemd service (via passwordless `sudo`) that starts the daemon when the VM boots and restarts it if it crashes; `roche autostart status` shows it and `roche autostart remove` takes it away. If the unit disappears (a VM whose `/etc` is reset), the hook installs it again.
 
 ## Limits
 

@@ -23,6 +23,7 @@ import signal
 import time
 
 from roche import config, rest, triggers
+from roche.daemon import boot_id, status as daemon_status, vm_uptime
 from roche.store import Store
 from roche.wsclient import ConnectionClosed, HandshakeError, WebSocket
 
@@ -275,7 +276,8 @@ class Gateway:
         gname = self.guild_names.get(guild_id, guild_id)
         return f"{gname} #{info.get('name', channel_id)}", info.get("parent_id"), False
 
-    async def _message(self, m: dict, *, guild_id: str | None = None) -> None:
+    async def _message(self, m: dict, *, guild_id: str | None = None,
+                       backfill: bool = False) -> None:
         gid = str(m.get("guild_id") or guild_id or "") or None
         cid = str(m["channel_id"])
         author = m.get("author") or {}
@@ -309,7 +311,7 @@ class Gateway:
         item = await asyncio.to_thread(
             triggers.ingest, self.store, self.cfg, self.bot_id, m,
             channel_name=name, guild_id=gid, is_dm=is_dm, parent_id=parent,
-            history=history)
+            history=history, backfilled=backfill)
         if item:
             log.info("queued %s %s in %s", item["kind"], item["message_id"], cid)
             self._start_typing(cid)
@@ -390,7 +392,7 @@ class Gateway:
             log.info("backfill skipped for %s: HTTP %s", cid, e.status)
             return
         for m in msgs:
-            await self._message(m, guild_id=gid)
+            await self._message(m, guild_id=gid, backfill=True)
         if msgs:
             log.info("backfilled %d message(s) in %s", len(msgs), cid)
 
@@ -415,6 +417,22 @@ def fetch_after(client: rest.Client, channel_id: str, after: str | None,
     return out
 
 
+def start_record(prev: dict, now: float, boot: str):
+    """(reason, seconds offline or None, updated start history) for a
+    daemon starting now, from the last daemon's status."""
+    if prev.get("boot") and boot and prev["boot"] != boot:
+        reason = "vm-reboot"
+    elif not prev or prev.get("state") in ("stopped", "starting", "fatal", None):
+        reason = "start"
+    else:
+        reason = "crash"  # the last daemon died without stopping
+    last_alive = prev.get("updated") or 0
+    offline = round(now - last_alive) if last_alive and reason != "start" else None
+    starts = (prev.get("starts") or [])[-19:] + [
+        {"at": round(now), "reason": reason, "offline_seconds": offline}]
+    return reason, offline, starts
+
+
 def run(cfg) -> int:
     """Entry point of ``roche run-gateway`` (foreground)."""
     import fcntl
@@ -422,12 +440,21 @@ def run(cfg) -> int:
 
     home = config.ensure_home()
     handler = RotatingFileHandler(home / "daemon.log", maxBytes=1 << 20, backupCount=3)
-    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+    # Always UTC: the daemon is started from places with different TZ.
+    fmt = logging.Formatter("%(asctime)sZ %(levelname)s %(message)s")
+    fmt.converter = time.gmtime
+    handler.setFormatter(fmt)
     root = logging.getLogger("roche")
     root.addHandler(handler)
     if os.environ.get("ROCHE_LOG_STDERR"):
         root.addHandler(logging.StreamHandler())
     root.setLevel(logging.INFO)
+
+    from roche import autostart
+
+    if autostart.launched_by_systemd() and daemon_status().get("disabled"):
+        log.info("not starting at boot: stopped on purpose with `roche stop`")
+        return 0
 
     lock = open(home / "daemon.lock", "a+")
     for _ in range(50):
@@ -443,17 +470,30 @@ def run(cfg) -> int:
     token = rest.read_token_file()
     client = rest.Client(rest.TokenFileAuth(token))
     store = Store(home)
-    write_status(state="starting", pid=os.getpid(), started=time.time(),
-                 fatal=None, fatal_at=None)
+    now = time.time()
+    boot = boot_id()
+    reason, offline, starts = start_record(daemon_status(), now, boot)
+    write_status(state="starting", pid=os.getpid(), started=now, boot=boot,
+                 fatal=None, fatal_at=None, starts=starts)
     gw = Gateway(cfg, client, store, token)
 
     async def main() -> int:
         loop = asyncio.get_running_loop()
+        def on_signal(sig):
+            log.info("received %s: stopping", signal.Signals(sig).name)
+            gw.stop()
+
         for sig in (signal.SIGTERM, signal.SIGINT):
-            loop.add_signal_handler(sig, gw.stop)
+            loop.add_signal_handler(sig, on_signal, sig)
         return await gw.run_forever()
 
-    log.info("gateway daemon starting (pid %d)", os.getpid())
+    details = [f"pid {os.getpid()}", reason]
+    up = vm_uptime()
+    if up is not None:
+        details.append(f"VM up {up:.0f} s")
+    if offline is not None:
+        details.append(f"offline ~{offline} s")
+    log.info("gateway daemon starting (%s)", ", ".join(details))
     code = asyncio.run(main())
     log.info("gateway daemon exiting with %d", code)
     return code

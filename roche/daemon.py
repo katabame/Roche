@@ -11,6 +11,21 @@ import time
 from roche import config
 
 
+def boot_id() -> str:
+    """Changes on every (re)boot of the VM."""
+    try:
+        return open("/proc/sys/kernel/random/boot_id").read().strip()
+    except OSError:
+        return ""
+
+
+def vm_uptime() -> float | None:
+    try:
+        return float(open("/proc/uptime").read().split()[0])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
 def status() -> dict:
     try:
         return json.loads((config.home() / "daemon.json").read_text())
@@ -42,7 +57,9 @@ def start() -> int:
     from roche.gateway import write_status
 
     home = config.ensure_home()
-    write_status(state="starting", pid=None, fatal=None, fatal_at=None, disabled=False)
+    # Keep the last daemon's state: the new one reads it to tell a crash
+    # or a VM reboot from a plain start (gateway.start_record).
+    write_status(disabled=False)
     out = open(home / "daemon.out", "ab")
     proc = subprocess.Popen(
         [sys.executable, "-c",
@@ -53,6 +70,36 @@ def start() -> int:
         start_new_session=True, close_fds=True, cwd=str(home))
     out.close()
     return proc.pid
+
+
+def launch() -> None:
+    """Start the daemon under systemd when the autostart unit is installed
+    (so systemd keeps supervising it), else detached from the caller."""
+    from roche import autostart
+    from roche.gateway import write_status
+
+    if autostart.unit_path().exists():
+        write_status(disabled=False)
+        try:
+            autostart.start_service()
+            return
+        except autostart.AutostartError:
+            pass  # fall back to a plain start
+    start()
+
+
+def wait_new(old_pid: int | None, timeout: float = 30.0) -> dict:
+    """The status once a daemon other than ``old_pid`` is connected or
+    has given up."""
+    deadline = time.monotonic() + timeout
+    st = status()
+    while time.monotonic() < deadline:
+        st = status()
+        pid = st.get("pid")
+        if pid and pid != old_pid and st.get("state") in ("ready", "fatal"):
+            return st
+        time.sleep(0.3)
+    return st
 
 
 def stop(timeout: float = 10.0, disable: bool = True) -> bool:
@@ -73,14 +120,3 @@ def stop(timeout: float = 10.0, disable: bool = True) -> bool:
         time.sleep(0.2)
     os.kill(pid, signal.SIGKILL)
     return True
-
-
-def wait_ready(timeout: float = 30.0) -> dict:
-    deadline = time.monotonic() + timeout
-    st = status()
-    while time.monotonic() < deadline:
-        st = status()
-        if st.get("state") in ("ready", "fatal"):
-            return st
-        time.sleep(0.5)
-    return st

@@ -143,6 +143,19 @@ def run(cfg) -> int:
         else:
             problem("gateway daemon is not running: `roche start` "
                     "(the hook restarts it too once registered)")
+        from roche import autostart
+        if autostart.unit_path().exists():
+            a = autostart.state()
+            if a["enabled"] == "enabled":
+                ok(f"autostart: {autostart.SERVICE} is enabled ({a['active']})")
+            else:
+                problem(f"autostart unit is installed but {a['enabled']}: "
+                        "run `roche autostart install`")
+        elif cfg["autostart"]:
+            problem("autostart is on but its unit is missing: run `roche autostart install`")
+        else:
+            note("no autostart: after a VM restart the bot stays offline until the hook "
+                 "runs (2-3 min). `roche autostart install` starts it at boot.")
     else:
         last = snap.state.get("last_poll")
         if last and now - last < 3 * cfg["rest_poll_interval"] + 30:

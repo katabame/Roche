@@ -264,8 +264,18 @@ class RocheTestCase(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="roche-test-")
         self.env_backup = {k: os.environ.get(k) for k in
-                           ("ROCHE_HOME", "ROCHE_API_BASE", "ROCHE_GATEWAY_URL")}
+                           ("ROCHE_HOME", "ROCHE_API_BASE", "ROCHE_GATEWAY_URL",
+                            "ROCHE_UNIT_DIR", "ROCHE_LAUNCHED_BY")}
         os.environ["ROCHE_HOME"] = self.tmp
+        os.environ["ROCHE_UNIT_DIR"] = os.path.join(self.tmp, "units")
+        os.environ.pop("ROCHE_LAUNCHED_BY", None)
+        # Never let a test reach the real sudo or systemctl.
+        from unittest import mock
+        self._no_system = mock.patch(
+            "roche.autostart._run",
+            side_effect=AssertionError("test tried to run sudo/systemctl"))
+        self._no_system.start()
+        self.addCleanup(self._no_system.stop)
         self.fake = FakeDiscord()
         self.server, base = start_rest(self.fake)
         os.environ["ROCHE_API_BASE"] = base

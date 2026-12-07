@@ -61,6 +61,9 @@ DEFAULTS: dict = {
     # trigger wakes the worker within ~0.2 s instead of at the next run.
     # Keep it below the hook's interval.
     "hook_wait_seconds": 4,
+    # gateway mode: a systemd service starts the daemon at VM boot
+    # (set by `roche autostart install`; the hook re-installs a lost unit).
+    "autostart": False,
 }
 
 MODES = ("gateway", "rest")
@@ -160,8 +163,9 @@ def validate(cfg: dict) -> list[str]:
         val = cfg.get(key)
         if not isinstance(val, int) or isinstance(val, bool) or not low <= val <= high:
             errors.append(f"{key} must be an integer from {low} to {high}")
-    if not isinstance(cfg.get("typing"), bool):
-        errors.append("typing must be true or false")
+    for key in ("typing", "autostart"):
+        if not isinstance(cfg.get(key), bool):
+            errors.append(f"{key} must be true or false")
     pres = cfg.get("presence") or {}
     if pres.get("status") not in PRESENCE_STATUSES:
         errors.append(f"presence.status must be one of {PRESENCE_STATUSES}")
