@@ -69,6 +69,31 @@ def _gateway_alerts(hs: dict, now: float, dry: bool) -> list[str]:
     return alerts
 
 
+def _update_alerts(cfg, dry: bool) -> list[str]:
+    """Start the hourly look for a new Roche (in the background: the hook
+    never waits on git), and tell Muse once about one that was found."""
+    from roche import updater
+
+    try:
+        if not dry and updater.due(cfg):
+            updater.start_background_check()
+        alert = updater.muse_alert(cfg, dry=dry)
+    except Exception as e:  # noqa: BLE001 - never block a wake on this
+        log.info("update check skipped: %s", e)
+        return []
+    return [alert] if alert else []
+
+
+def _pending_update() -> dict | None:
+    from roche import updater
+
+    try:
+        p = updater.pending()
+    except Exception:  # noqa: BLE001
+        return None
+    return {"version": p["version"], "changes": p["behind"]} if p else None
+
+
 def _presence_now(cfg) -> str:
     from roche import presence
 
@@ -170,6 +195,7 @@ def tick(*, dry: bool = False, now: float | None = None,
         alerts = _gateway_alerts(hs, now, dry)
     else:
         alerts = _rest_alerts(cfg, store, hs, now, dry)
+    alerts += _update_alerts(cfg, dry)
 
     while True:
         with store.transaction() as tx:
@@ -214,6 +240,8 @@ def tick(*, dry: bool = False, now: float | None = None,
         # How freely to change the presence to fit the mood, and what shows now.
         "presence_mood": cfg["presence_mood"] if cfg["mode"] == "gateway" else "never",
         "presence_now": _presence_now(cfg),
+        # A new Roche waiting for a person's yes (or null).
+        "update": _pending_update(),
         # Everything the worker needs, so it reads no file before replying.
         "persona": _read(cfg.persona_path(), PERSONA_LIMIT),
         "persona_file": cfg.persona_path(),

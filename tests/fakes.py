@@ -276,6 +276,10 @@ class RocheTestCase(unittest.TestCase):
             side_effect=AssertionError("test tried to run sudo/systemctl"))
         self._no_system.start()
         self.addCleanup(self._no_system.stop)
+        # Nor GitHub: the hook's hourly update check stays off the network.
+        self._no_update = mock.patch("roche.updater.start_background_check")
+        self._no_update.start()
+        self.addCleanup(self._no_update.stop)
         self.fake = FakeDiscord()
         self.server, base = start_rest(self.fake)
         os.environ["ROCHE_API_BASE"] = base

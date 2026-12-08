@@ -40,5 +40,8 @@
   "timezone": "",
   "presence_mood": "sometimes",
   "presence_mood_minutes": 120,
-  "presence_mood_gap_minutes": 10
+  "presence_mood_gap_minutes": 10,
+  "update_check": true,
+  "update_check_minutes": 60,
+  "update_notify": "both"
 }

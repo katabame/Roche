@@ -42,6 +42,8 @@
 ```text
 roche doctor
 roche status        # includes reply latency: receive / wake / worker / total (s)
+roche update        # is a new Roche waiting? (checked hourly; owners get a DM)
+roche update --apply   # pull, reinstall, restart: only when the user says yes
 roche trace 20      # what became of the last 20 triggers (replied, skipped why, too old, dropped)
 roche netcheck      # which routes (proxy / direct) reach Discord; sends no token
 roche me

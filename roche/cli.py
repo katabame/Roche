@@ -20,6 +20,7 @@ Setup and operations:
   hook-tick [--dry]                  what the Muse hook runs
   doctor                             check everything, with fixes
   trace [N]                          what became of the last N triggers
+  update [--check] [--apply]         look for / apply a new Roche
   presence [TEXT] [--type T] [--status S] [--for 2h] [--clear-mood]
                                      show / change the bot's status, no restart
   netcheck                           which network routes reach Discord
@@ -561,6 +562,50 @@ def presence_delay() -> float:
     return gateway.PRESENCE_CHECK + gateway.PRESENCE_MIN_GAP
 
 
+def cmd_update(cfg, args):
+    """Look for, tell about, or apply a new Roche."""
+    from roche import updater
+
+    try:
+        return _update(cfg, args, updater)
+    except updater.UpdateError as e:
+        print(f"update: {e}", file=sys.stderr)
+        return 1
+
+
+def _update(cfg, args, updater):
+    if args.apply:
+        if args.approved_by:
+            snap = Store().read()
+            item = snap.find(args.approved_by)
+            if not item or item.get("kind") != "dm" or not item.get("from_owner"):
+                raise Usage("--approved-by must name a queued DM from an owner")
+        res = updater.apply()
+        st = None
+        if cfg.mode == "gateway" and (daemon.alive_pid() or cfg["autostart"]):
+            old = daemon.status().get("pid")
+            daemon.stop(disable=False)
+            daemon.launch()
+            st = daemon.wait_new(old, 30)
+        from roche import __version__ as old_version
+        out({"status": "updated", **res, "was": old_version,
+             "daemon": st.get("state") if st else None,
+             "note": "the new WORKER.md applies from the next wake"})
+        return 0 if not st or st.get("state") == "ready" else 1
+    if args.check:
+        res = updater.check()
+        if args.notify and res.get("behind"):
+            res["dm_sent_to"] = updater.notify_owners(cfg, client_for(cfg))
+        out(res)
+        return 0
+    st = updater.read_state()
+    out({"current": __version__, "pending": st.get("pending"),
+         "last_check": _utc(st.get("last_check")) if st.get("last_check") else None,
+         "check": cfg["update_check"], "every_minutes": cfg["update_check_minutes"],
+         "notify": cfg["update_notify"]})
+    return 0
+
+
 def cmd_trace(cfg, args):
     """What became of the last triggers, with the daemon's restarts in between."""
     import datetime as _dt
@@ -838,6 +883,13 @@ def build_parser() -> argparse.ArgumentParser:
     sp = add("react", cmd_react, "react to a trigger")
     sp.add_argument("message_id")
     sp.add_argument("emoji")
+    sp = add("update", cmd_update, "look for, or apply, a new Roche")
+    sp.add_argument("--check", action="store_true", help="look on the upstream branch now")
+    sp.add_argument("--notify", action="store_true", help="with --check: DM the owners")
+    sp.add_argument("--apply", action="store_true",
+                    help="pull, reinstall and restart (only when a person said yes)")
+    sp.add_argument("--approved-by", metavar="MESSAGE_ID",
+                    help="the owner's DM that said yes (for the worker)")
     sp = add("trace", cmd_trace, "what became of the last triggers")
     sp.add_argument("limit", nargs="?", type=int, default=10)
     sp = add("presence", cmd_presence, "show or change the bot's status (no restart)")

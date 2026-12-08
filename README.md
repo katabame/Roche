@@ -110,6 +110,25 @@ roche config set presence_schedule '[{"from":"23:00","to":"07:00","status":"idle
 
 デーモンは数秒ごとに確認し、変わったときだけ Discord に送ります（連続した変更は15秒に1回まで）。Bot のカスタムステータスには、絵文字アイコンは付けられません（文中の絵文字は表示されます）。ステータスは全サーバーで公開されるため、Muse には DM の内容など私的なことを書かないよう WORKER.md で指示しています。
 
+## Roche の更新
+
+hook が1時間ごとに、このリポジトリの追跡ブランチ（通常は `origin/main`）に新しいコミットがあるかをバックグラウンドで確認します。新しい版が見つかると、版ごとに一度だけ知らせます。勝手に更新することはありません。
+
+| 知らせ先 | 内容 | 承認のしかた |
+|---|---|---|
+| Discord の DM | オーナー（`owner_ids`）全員に、新旧の版と変更の一覧を送る | その DM に「更新して」と返信する。Muse が `roche update --apply --approved-by <id>` を実行し、結果を返信する。CLI 側で、オーナーの DM であることを確認する |
+| Muse | hook が Muse を起こし、変更の一覧をレポートに載せて、更新するか尋ねる | Muse に「更新して」と答える（`roche update --apply`） |
+
+更新は `git pull --ff-only` → `bin/install.sh` → デーモン再起動の順に行います。手元のファイルを書き換えている場合や、早送りできない場合は、更新せずに理由を返します（手で `git` を操作してください）。
+
+| 設定 | 既定 | 内容 |
+|---|---|---|
+| `update_check` | `true` | 確認するかどうか |
+| `update_check_minutes` | `60` | 確認の間隔（10〜10080分） |
+| `update_notify` | `both` | 知らせ先：`both`、`dm`、`muse`、`off` |
+
+`roche update` で状態を、`roche update --check` で今すぐの確認を行えます。
+
 ## 拾われなかった発言を調べる
 
 `roche trace [N]` で、直近 N 件のトリガー（メンション・返信・DM・専用チャンネルの発言）がそれぞれどうなったかを表示します。記録は `~/.roche/journal.jsonl`（mode 600、本文は先頭40文字まで）に残ります。
@@ -150,6 +169,7 @@ VM やデーモンが止まっていた間の発言は、再起動後にまと�
 | セットアップ | `connect`、`wait-invite`、`config show/set`、`doctor`、`netcheck` |
 | ステータス | `presence`（表示・変更・一時的な気分・解除） |
 | 調査 | `trace`（直近のトリガーの行方） |
+| 更新 | `update`（状態）、`update --check`、`update --apply` |
 | 常駐管理 | `start`、`stop`、`restart`、`status`、`autostart install/remove/status`、`run-gateway`、`poll`、`hook-tick` |
 | Bot としての操作 | `me`、`guilds`、`channels`、`messages`、`post`、`dm` |
 
@@ -187,7 +207,7 @@ VM やデーモンが止まっていた間の発言は、再起動後にまと�
 ## 開発とテスト
 
 ```bash
-cd tests && python3 -m unittest -v test_core test_gateway test_attachments test_speed test_autostart test_network test_reactions test_presence test_trace
+cd tests && python3 -m unittest -v test_core test_gateway test_attachments test_speed test_autostart test_network test_reactions test_presence test_trace test_update
 ```
 
 テストでは、偽の Discord（REST サーバーと Gateway の WebSocket サーバー、`tests/fakes.py`）に対して次の項目を確かめます。
@@ -199,6 +219,7 @@ cd tests && python3 -m unittest -v test_core test_gateway test_attachments test_
 - VM 再起動への備え（起動理由の記録、再起動待ちのリセット、systemd サービスの登録と自己修復）
 - プロキシ（`~/.roche/env` の保存と読み戻し、WebSocket の CONNECT トンネル、プロキシ経由と直結の自動切り替え）
 - リアクション（👀 の自動付与と取り外し、`reply --react`、方針 `never` での拒否）
+- 更新（新しい版の検出、版ごとに一度の DM と Muse への通知、早送りでの更新、手元の変更があるときの拒否、オーナーの DM による承認の確認）
 - 記録（返信・スキップ理由・期限切れ・古すぎる発言の記録、遅れて届いた発言の受け渡し）
 - ステータス（日付をまたぐ時間帯、気分の期限と優先順位、`reply --presence` の間隔制限、デーモンによる即時反映）
 - Gateway の IDENTIFY・RESUME・バックフィル・致命的な close code・分割フレーム
@@ -214,7 +235,7 @@ cd tests && python3 -m unittest -v test_core test_gateway test_attachments test_
 | `skill/` | Muse 用スキル |
 | `bin/roche`、`bin/install.sh` | CLI とインストーラ |
 | `hooks/discord-wake.sh` | Muse hook（`$HATCH_HOOK_RUNTIME` の `wake` / `silent` / `log` を使う） |
-| `roche/` | 本体（`gateway.py` 常駐デーモン、`wsclient.py` WebSocket、`rest.py`、`poller.py`、`hook.py`、`store.py`、`triggers.py`、`cli.py`、`doctor.py`、`perms.py` 権限計算、`autostart.py` systemd 登録、`netenv.py` プロキシ、`reactions.py` リアクション、`presence.py` ステータス、`journal.py` トリガーの記録） |
+| `roche/` | 本体（`gateway.py` 常駐デーモン、`wsclient.py` WebSocket、`rest.py`、`poller.py`、`hook.py`、`store.py`、`triggers.py`、`cli.py`、`doctor.py`、`perms.py` 権限計算、`autostart.py` systemd 登録、`netenv.py` プロキシ、`reactions.py` リアクション、`presence.py` ステータス、`journal.py` トリガーの記録、`updater.py` 更新） |
 | `~/.roche/` | 実行時データ：`config.json`、`token`、`queue.json`、`state.json`、`daemon.json`、`daemon.log` |
 
 ## 参考
