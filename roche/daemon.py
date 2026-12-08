@@ -1,5 +1,4 @@
 """Start, stop and check the gateway daemon from the CLI and the hook."""
-from __future__ import annotations
 
 import json
 import os

@@ -1,5 +1,4 @@
 """Reactions as the bot: the 👀 acknowledgement and the worker's emoji."""
-from __future__ import annotations
 
 import re
 import urllib.parse

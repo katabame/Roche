@@ -4,7 +4,6 @@ Enough for the Discord Gateway with ``encoding=json`` and no transport
 compression: text frames (possibly fragmented), ping/pong and close.
 Keeping it in-house means the daemon runs on a stock Python 3 with no pip.
 """
-from __future__ import annotations
 
 import asyncio
 import base64
@@ -13,6 +12,7 @@ import os
 import ssl
 import struct
 import urllib.parse
+from typing import Self
 
 GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 OP_CONT, OP_TEXT, OP_BINARY, OP_CLOSE, OP_PING, OP_PONG = 0, 1, 2, 8, 9, 10
@@ -84,7 +84,7 @@ class WebSocket:
 
     @classmethod
     async def connect(cls, url: str, *, max_size: int = 1 << 24,
-                      timeout: float = 20.0, proxy: str | None = None) -> "WebSocket":
+                      timeout: float = 20.0, proxy: str | None = None) -> Self:
         """``proxy``: an http:// proxy URL to tunnel through (CONNECT)."""
         u = urllib.parse.urlsplit(url)
         if u.scheme not in ("ws", "wss"):
@@ -101,7 +101,8 @@ class WebSocket:
         else:
             opening = asyncio.open_connection(u.hostname, port, ssl=ctx,
                                               server_hostname=sni, limit=1 << 20)
-        reader, writer = await asyncio.wait_for(opening, timeout)
+        async with asyncio.timeout(timeout):
+            reader, writer = await opening
         key = base64.b64encode(os.urandom(16)).decode()
         path = (u.path or "/") + (f"?{u.query}" if u.query else "")
         host = u.hostname if u.port is None else f"{u.hostname}:{u.port}"
@@ -111,7 +112,8 @@ class WebSocket:
             "Sec-WebSocket-Version: 13\r\nUser-Agent: roche\r\n\r\n").encode())
         await writer.drain()
         try:
-            head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout)
+            async with asyncio.timeout(timeout):
+                head = await reader.readuntil(b"\r\n\r\n")
         except (asyncio.IncompleteReadError, asyncio.LimitOverrunError) as e:
             writer.close()
             raise HandshakeError("bad handshake response") from e
@@ -186,6 +188,7 @@ class WebSocket:
         self.closed = True
         try:
             self._writer.close()
-            await asyncio.wait_for(self._writer.wait_closed(), 2)
-        except (asyncio.TimeoutError, ConnectionError, ssl.SSLError, OSError):
+            async with asyncio.timeout(2):
+                await self._writer.wait_closed()
+        except (TimeoutError, ConnectionError, ssl.SSLError, OSError):
             pass

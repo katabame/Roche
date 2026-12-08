@@ -7,7 +7,6 @@ Events: ``too-old`` (seen, but older than stale_seconds: not queued),
 stale_seconds without an answer). Never raises: the journal must not
 get in the way of a reply.
 """
-from __future__ import annotations
 
 import json
 import os

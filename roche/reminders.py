@@ -7,7 +7,6 @@ reboots. The gateway daemon fires due ones every few seconds; in rest
 mode the hook does. One that comes due while nothing runs is sent as
 soon as something does, marked late.
 """
-from __future__ import annotations
 
 import datetime as dt
 import os

@@ -1,5 +1,4 @@
 """The gateway daemon against a fake Discord Gateway, and the hook."""
-from __future__ import annotations
 
 import asyncio
 import json

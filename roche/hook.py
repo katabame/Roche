@@ -12,7 +12,6 @@ Every tick (register the hook at 5-10 seconds):
 Prints nothing when there is nothing to do, so the hook stays silent and
 costs no tokens. Uses no model and sends nothing to Discord itself.
 """
-from __future__ import annotations
 
 import json
 import logging

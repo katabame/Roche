@@ -10,7 +10,6 @@ hold ``daemon.lock`` (a second exits with 4, which systemd does not
 retry), a fatal error exits with 3 (not retried either), and a daemon
 stopped with ``roche stop`` stays stopped across reboots.
 """
-from __future__ import annotations
 
 import getpass
 import os

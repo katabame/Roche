@@ -4,7 +4,6 @@ The hook decides when (daily_report.time, local; sent at most three
 hours late, once a day) and runs ``roche report --send`` in the
 background, so it never waits on Discord.
 """
-from __future__ import annotations
 
 import statistics
 import time

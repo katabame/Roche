@@ -1,5 +1,4 @@
 """Reactions: the 👀 acknowledgement, reply --react and the policy."""
-from __future__ import annotations
 
 import asyncio
 import json

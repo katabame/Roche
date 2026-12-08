@@ -1,5 +1,4 @@
 """Triggers, store, message splitting, the CLI and the REST poller."""
-from __future__ import annotations
 
 import io
 import json

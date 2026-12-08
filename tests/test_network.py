@@ -1,5 +1,4 @@
 """Proxies: the env file for systemd, CONNECT tunnelling, route fallback."""
-from __future__ import annotations
 
 import asyncio
 import os

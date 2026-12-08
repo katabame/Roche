@@ -1,5 +1,4 @@
 """Sending files (reply/post/dm --file) and the permission checks."""
-from __future__ import annotations
 
 import json
 import shutil

@@ -9,8 +9,8 @@ CONN_DIR="$HOME/workspace/custom-connectors/custom.discord-bot"
 fail() { echo "INSTALL FAILED: $*"; exit 1; }
 
 command -v python3 >/dev/null || fail "python3 is not installed"
-python3 -c 'import sys; sys.exit(sys.version_info < (3, 9))' \
-    || fail "Python 3.9 or newer is needed (found $(python3 -V 2>&1))"
+python3 -c 'import sys; sys.exit(sys.version_info < (3, 12))' \
+    || fail "Python 3.12 or newer is needed (found $(python3 -V 2>&1))"
 python3 -m compileall -q "$DIR/roche" >/dev/null || fail "the package does not compile"
 chmod +x "$DIR/bin/roche" "$DIR/hooks/"*.sh
 

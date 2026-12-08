@@ -2,7 +2,6 @@
 
 Prints one line per check, starting with OK, NOTE or PROBLEM.
 """
-from __future__ import annotations
 
 import os
 import stat

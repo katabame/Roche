@@ -4,7 +4,6 @@ Everything Roche keeps lives in one private directory, ``$ROCHE_HOME``
 (default ``~/.roche``): config.json, the token (gateway mode only), the
 queue, the state and the daemon's log.
 """
-from __future__ import annotations
 
 import copy
 import json

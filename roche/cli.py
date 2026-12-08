@@ -39,7 +39,6 @@ Raw Discord access (as the bot):
 
 Never print, log or pass the bot token on a command line.
 """
-from __future__ import annotations
 
 import argparse
 import json
@@ -900,7 +899,7 @@ def cmd_trace(cfg, args):
         print(f"  => {t['outcome']}\n")
     if starts:
         print("daemon starts: " + ", ".join(
-            f"{clock(s['at']) if isinstance(s.get('at'), (int, float)) else '?'} {s.get('reason', '?')}"
+            f"{clock(s['at']) if isinstance(s.get('at'), int | float) else '?'} {s.get('reason', '?')}"
             + (f" (offline ~{s['offline_seconds']} s)" if s.get("offline_seconds") else "")
             for s in starts[-args.limit:]))
     return 0
@@ -997,7 +996,8 @@ def cmd_netcheck(cfg, args):
     async def ws_try(url, proxy):
         ws = await WebSocket.connect(url + "/?v=10&encoding=json", proxy=proxy, timeout=15)
         try:
-            hello = _json.loads(await asyncio.wait_for(ws.recv(), 15))
+            async with asyncio.timeout(15):
+                hello = _json.loads(await ws.recv())
             return f"HELLO op {hello.get('op')}"
         finally:
             await ws.close(1000)
@@ -1086,7 +1086,7 @@ def latency_summary(rows: list[dict], last: int = 50) -> dict | None:
 
     out = {"replies": len(rows), "backfilled": backfilled}
     for key in ("receive", "wake", "worker", "total"):
-        vals = [r[key] for r in rows if isinstance(r.get(key), (int, float))]
+        vals = [r[key] for r in rows if isinstance(r.get(key), int | float)]
         if vals:
             out[key] = {"median": pct(vals, 0.5), "p90": pct(vals, 0.9)}
     return out

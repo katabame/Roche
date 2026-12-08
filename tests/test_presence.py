@@ -1,5 +1,4 @@
 """Presence: base / schedule / mood, the live update, `roche presence`, reply --presence."""
-from __future__ import annotations
 
 import asyncio
 import datetime as dt

@@ -4,4 +4,6 @@
 set -euo pipefail
 DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
 PY="${ROCHE_PYTHON:-python3}"
-exec "$PY" -c 'import sys; sys.path[0] = sys.argv.pop(1); from roche.cli import main; sys.exit(main(sys.argv[1:]))' "$DIR" "$@"
+exec "$PY" -c 'import sys
+if sys.version_info < (3, 12): sys.exit("roche needs Python 3.12 or newer (found %d.%d)" % sys.version_info[:2])
+sys.path[0] = sys.argv.pop(1); from roche.cli import main; sys.exit(main(sys.argv[1:]))' "$DIR" "$@"

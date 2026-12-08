@@ -6,7 +6,6 @@ a message fetch only for channels whose ``last_message_id`` moved past
 the last one seen. Owners' DM channels are opened once and then fetched
 every pass (a bot cannot list its DM channels over REST).
 """
-from __future__ import annotations
 
 import time
 

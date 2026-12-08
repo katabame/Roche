@@ -1,6 +1,5 @@
 """0.7.0 features: merging, emoji, edit/delete, reminders, initiative,
 daily report, /roche, polls."""
-from __future__ import annotations
 
 import asyncio
 import datetime as dt

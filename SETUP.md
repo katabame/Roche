@@ -25,7 +25,7 @@ git clone https://github.com/katabame/Roche ~/workspace/custom-connectors/custom
 bash ~/workspace/custom-connectors/custom.discord-bot/bin/install.sh --test
 ```
 
-`INSTALL OK` が出れば成功です。`INSTALL FAILED` の場合は、その行に書かれた原因を直してから再実行します。追加パッケージは不要です（Python 3.9 以上の標準ライブラリだけで動きます）。
+`INSTALL OK` が出れば成功です。`INSTALL FAILED` の場合は、その行に書かれた原因を直してから再実行します。追加パッケージは不要です（Python 3.12 以上の標準ライブラリだけで動きます）。
 
 すでに `~/.roche/config.json` がある場合は、セットアップをやり直さないでください。`roche doctor` を実行し、報告された問題だけを直します。
 

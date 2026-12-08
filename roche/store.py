@@ -14,7 +14,6 @@ state.json: {
   ...                                     small bits other modules keep
 }
 """
-from __future__ import annotations
 
 import contextlib
 import fcntl

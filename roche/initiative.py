@@ -6,7 +6,6 @@ Never when Roche itself spoke last (no monologue), and never while a
 trigger in that channel is still open. Uses no network: the last message
 comes from the state the daemon or the poller keeps.
 """
-from __future__ import annotations
 
 import time
 

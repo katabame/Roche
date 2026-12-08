@@ -1,7 +1,6 @@
 """The bot's effective permissions, computed the way Discord does:
 @everyone and role permissions for the server, then the channel's
 overwrites (@everyone, then roles, then the member)."""
-from __future__ import annotations
 
 ADD_REACTIONS = 1 << 6
 ADMINISTRATOR = 1 << 3

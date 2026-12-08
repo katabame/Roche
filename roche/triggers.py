@@ -4,7 +4,6 @@ Shared by the gateway daemon (MESSAGE_CREATE events) and the REST poller
 (fetched messages): both give a Discord message object plus where it was
 posted, and ``ingest`` decides and enqueues under the store lock.
 """
-from __future__ import annotations
 
 import time
 

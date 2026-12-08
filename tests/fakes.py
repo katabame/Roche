@@ -1,5 +1,4 @@
 """A fake Discord (REST + Gateway) for tests. Standard library only."""
-from __future__ import annotations
 
 import asyncio
 import base64

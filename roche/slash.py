@@ -11,7 +11,6 @@ item: the worker answers it with `roche reply` like any trigger, and the
 CLI sends that through the interaction (within 15 minutes; later as a
 normal message with a mention).
 """
-from __future__ import annotations
 
 import hashlib
 import json

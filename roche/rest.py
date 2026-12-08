@@ -12,7 +12,6 @@ Two ways to authenticate:
 Redirects are refused on every request so the credential never follows
 one to another host.
 """
-from __future__ import annotations
 
 import http.client
 import json

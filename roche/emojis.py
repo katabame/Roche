@@ -4,7 +4,6 @@ them in replies and reactions (``<:name:id>``, ``<a:name:id>`` animated).
 The gateway daemon fills it from GUILD_CREATE and GUILD_EMOJIS_UPDATE;
 the REST poller fetches each server's list about once an hour.
 """
-from __future__ import annotations
 
 PER_GUILD = 60  # at most this many per server go into a wake payload
 

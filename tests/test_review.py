@@ -1,5 +1,4 @@
 """Regression tests for the bugs found in the 0.6.2 review."""
-from __future__ import annotations
 
 import json
 import threading

@@ -10,7 +10,6 @@ Three layers, the first that applies wins:
 The gateway daemon checks every few seconds and sends a presence update
 (op 3) when the result changes, so no restart is needed.
 """
-from __future__ import annotations
 
 import datetime as dt
 import json

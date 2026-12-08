@@ -11,10 +11,10 @@ Close codes after which reconnecting cannot help (4004 token rejected,
 4010-4014 shard / version / intents) stop the daemon with a ``fatal``
 status that the hook reports instead of restarting in a loop.
 """
-from __future__ import annotations
 
 import asyncio
 import collections
+import contextlib
 import json
 import logging
 import os
@@ -115,6 +115,7 @@ class Gateway:
         self.route = _UNSET  # the proxy URL (or None: direct) that last worked
         self.presence_sent: dict | None = None
         self._retries: dict[str, int] = {}
+        self._tasks: set[asyncio.Task] = set()  # side tasks, kept from the GC
         self.app_id = cfg["application_id"] or None
 
     # -- lifecycle --------------------------------------------------------
@@ -135,7 +136,7 @@ class Gateway:
                 return 3
             except Reconnect as r:
                 resume = r.resume and bool(self.session_id)
-            except (ConnectionClosed, HandshakeError, OSError, asyncio.TimeoutError,
+            except (ConnectionClosed, HandshakeError, OSError, TimeoutError,
                     rest.DiscordError) as e:
                 log.warning("gateway connection lost: %s", e)
                 resume = bool(self.session_id)
@@ -149,10 +150,9 @@ class Gateway:
                 backoff = 1.0
             delay = min(backoff, 60) * (0.5 + random.random())
             backoff = min(backoff * 2, 60)
-            try:
-                await asyncio.wait_for(self._stop.wait(), delay)
-            except asyncio.TimeoutError:
-                pass
+            with contextlib.suppress(TimeoutError):
+                async with asyncio.timeout(delay):
+                    await self._stop.wait()
         return 0
 
     async def _url(self, resume: bool) -> str:
@@ -186,7 +186,7 @@ class Gateway:
         for route in routes:
             try:
                 ws = await WebSocket.connect(url, proxy=route)
-            except (OSError, HandshakeError, asyncio.TimeoutError) as e:
+            except (OSError, HandshakeError, TimeoutError) as e:
                 log.warning("gateway connect (%s) failed: %s", netenv.mask(route), e)
                 last = e
                 continue
@@ -198,24 +198,25 @@ class Gateway:
 
     async def _session(self, resume: bool) -> None:
         ws = await self._connect(await self._url(resume))
-        hb_task = None
-        stop_task = asyncio.ensure_future(self._stop.wait())
+        hb_task = pres_task = None
+        stop_task = asyncio.create_task(self._stop.wait())
         try:
-            hello = json.loads(await asyncio.wait_for(ws.recv(), 20))
+            async with asyncio.timeout(20):
+                hello = json.loads(await ws.recv())
             if hello.get("op") != 10:
                 raise Reconnect(resume=False)
             interval = hello["d"]["heartbeat_interval"] / 1000
             self._acked = True
-            hb_task = asyncio.ensure_future(self._heartbeat(ws, interval))
+            hb_task = asyncio.create_task(self._heartbeat(ws, interval))
             if resume and self.session_id and self.seq is not None:
                 await ws.send(json.dumps({"op": 6, "d": {
                     "token": self.token, "session_id": self.session_id, "seq": self.seq}}))
             else:
                 await ws.send(json.dumps({"op": 2, "d": self._identify()}))
             write_status(state="connecting", pid=os.getpid())
-            pres_task = asyncio.ensure_future(self._presence_loop(ws))
+            pres_task = asyncio.create_task(self._presence_loop(ws))
             while True:
-                recv_task = asyncio.ensure_future(ws.recv())
+                recv_task = asyncio.create_task(ws.recv())
                 done, _ = await asyncio.wait({recv_task, stop_task, hb_task},
                                              return_when=asyncio.FIRST_COMPLETED)
                 if stop_task in done:
@@ -237,7 +238,7 @@ class Gateway:
             stop_task.cancel()
             if hb_task:
                 hb_task.cancel()
-            if "pres_task" in locals():
+            if pres_task:
                 pres_task.cancel()
             if not ws.closed:
                 await ws.close(4000)  # not 1000: keep the session resumable
@@ -297,62 +298,64 @@ class Gateway:
         op = msg.get("op")
         if msg.get("s") is not None:
             self.seq = msg["s"]
-        if op == 11:
-            self._acked = True
-            write_status(state="ready" if self.session_id else "connecting")
-        elif op == 1:
-            await ws.send(json.dumps({"op": 1, "d": self.seq}))
-        elif op == 7:
-            raise Reconnect(resume=True)
-        elif op == 9:
-            await asyncio.sleep(1 + 4 * random.random())
-            raise Reconnect(resume=bool(msg.get("d")))
-        elif op == 0:
-            await self._dispatch(msg.get("t"), msg.get("d") or {})
+        match op:
+            case 11:  # heartbeat ACK
+                self._acked = True
+                write_status(state="ready" if self.session_id else "connecting")
+            case 1:  # heartbeat request
+                await ws.send(json.dumps({"op": 1, "d": self.seq}))
+            case 7:  # reconnect
+                raise Reconnect(resume=True)
+            case 9:  # invalid session
+                await asyncio.sleep(1 + 4 * random.random())
+                raise Reconnect(resume=bool(msg.get("d")))
+            case 0:  # dispatch
+                await self._dispatch(msg.get("t"), msg.get("d") or {})
 
     async def _dispatch(self, event: str, d: dict) -> None:
-        if event == "READY":
-            self.session_id = d["session_id"]
-            self.resume_url = d.get("resume_gateway_url")
-            user = d.get("user") or {}
-            self.bot_id = str(user.get("id", self.bot_id))
-            self.app_id = str((d.get("application") or {}).get("id") or self.app_id or "") or None
-            log.info("ready as %s (%s), %d servers", user.get("username"), self.bot_id,
-                     len(d.get("guilds") or []))
-            write_status(state="ready", pid=os.getpid(), since=time.time(),
-                         user={"id": self.bot_id, "username": user.get("username")})
-            self._spawn(self._backfill_dms())
-        elif event == "RESUMED":
-            log.info("session resumed")
-            write_status(state="ready")
-        elif event == "GUILD_CREATE":
-            gid = str(d["id"])
-            self.guild_names[gid] = d.get("name", gid)
-            chans = (d.get("channels") or []) + (d.get("threads") or [])
-            for c in chans:
-                self._remember_channel(c, gid)
-            if not self.cfg["guild_ids"] or gid in self.cfg["guild_ids"]:
-                self._spawn(self._backfill(gid, chans))
-                # In event order (not spawned), so a later GUILD_EMOJIS_UPDATE
-                # can never be overwritten by this older list.
-                await asyncio.to_thread(emojis.save, self.store, gid, d.get("emojis") or [])
-                if self.cfg["slash_commands"]:
-                    self._spawn(self._register_slash(gid))
-        elif event == "GUILD_EMOJIS_UPDATE":
-            await asyncio.to_thread(emojis.save, self.store, str(d.get("guild_id")),
-                                    d.get("emojis") or [])
-        elif event == "TYPING_START":
-            await asyncio.to_thread(self._note_typing, str(d.get("channel_id")),
-                                    str(d.get("user_id")))
-        elif event == "INTERACTION_CREATE":
-            await self._interaction(d)
-        elif event in ("CHANNEL_CREATE", "CHANNEL_UPDATE", "THREAD_CREATE", "THREAD_UPDATE"):
-            if d.get("guild_id"):
-                self._remember_channel(d, str(d["guild_id"]))
-        elif event == "GUILD_DELETE":
-            self.guild_names.pop(str(d.get("id")), None)
-        elif event == "MESSAGE_CREATE":
-            await self._message(d)
+        match event:
+            case "READY":
+                self.session_id = d["session_id"]
+                self.resume_url = d.get("resume_gateway_url")
+                user = d.get("user") or {}
+                self.bot_id = str(user.get("id", self.bot_id))
+                self.app_id = str((d.get("application") or {}).get("id") or self.app_id or "") or None
+                log.info("ready as %s (%s), %d servers", user.get("username"), self.bot_id,
+                         len(d.get("guilds") or []))
+                write_status(state="ready", pid=os.getpid(), since=time.time(),
+                             user={"id": self.bot_id, "username": user.get("username")})
+                self._spawn(self._backfill_dms())
+            case "RESUMED":
+                log.info("session resumed")
+                write_status(state="ready")
+            case "GUILD_CREATE":
+                gid = str(d["id"])
+                self.guild_names[gid] = d.get("name", gid)
+                chans = (d.get("channels") or []) + (d.get("threads") or [])
+                for c in chans:
+                    self._remember_channel(c, gid)
+                if not self.cfg["guild_ids"] or gid in self.cfg["guild_ids"]:
+                    self._spawn(self._backfill(gid, chans))
+                    # In event order (not spawned), so a later GUILD_EMOJIS_UPDATE
+                    # can never be overwritten by this older list.
+                    await asyncio.to_thread(emojis.save, self.store, gid, d.get("emojis") or [])
+                    if self.cfg["slash_commands"]:
+                        self._spawn(self._register_slash(gid))
+            case "GUILD_EMOJIS_UPDATE":
+                await asyncio.to_thread(emojis.save, self.store, str(d.get("guild_id")),
+                                        d.get("emojis") or [])
+            case "TYPING_START":
+                await asyncio.to_thread(self._note_typing, str(d.get("channel_id")),
+                                        str(d.get("user_id")))
+            case "INTERACTION_CREATE":
+                await self._interaction(d)
+            case "CHANNEL_CREATE" | "CHANNEL_UPDATE" | "THREAD_CREATE" | "THREAD_UPDATE":
+                if d.get("guild_id"):
+                    self._remember_channel(d, str(d["guild_id"]))
+            case "GUILD_DELETE":
+                self.guild_names.pop(str(d.get("id")), None)
+            case "MESSAGE_CREATE":
+                await self._message(d)
 
     # -- a person still typing: hold their trigger to answer them once ----
     def _note_typing(self, cid: str, uid: str) -> None:
@@ -431,7 +434,9 @@ class Gateway:
                 await coro
             except Exception:  # noqa: BLE001 - a side task must never kill the session
                 log.exception("background task failed")
-        asyncio.ensure_future(guarded())
+        task = asyncio.create_task(guarded())
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
 
     def _remember_channel(self, c: dict, gid: str) -> None:
         self.channels[str(c["id"])] = {
@@ -515,7 +520,7 @@ class Gateway:
     def _start_typing(self, cid: str) -> None:
         if not self.cfg["typing"] or cid in self._typing:
             return
-        self._typing[cid] = asyncio.ensure_future(self._typing_loop(cid))
+        self._typing[cid] = asyncio.create_task(self._typing_loop(cid))
 
     def _channel_waiting(self, cid: str) -> bool:
         return any(it["channel_id"] == cid for it in self.store.read().queue)
@@ -697,8 +702,8 @@ def run(cfg) -> int:
                 except Exception:  # noqa: BLE001 - keep looking
                     log.exception("reminders failed")
 
-        marker = asyncio.ensure_future(alive())
-        reminder_task = asyncio.ensure_future(remind())
+        marker = asyncio.create_task(alive())
+        reminder_task = asyncio.create_task(remind())
         try:
             return await gw.run_forever()
         finally:

@@ -1,5 +1,4 @@
 """The trigger journal, `roche trace`, and late triggers."""
-from __future__ import annotations
 
 import json
 import time

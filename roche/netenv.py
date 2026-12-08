@@ -7,7 +7,6 @@ service does not. Roche keeps a copy of those variables in
 EnvironmentFile) and tunnels the Gateway WebSocket through the proxy with
 HTTP CONNECT. urllib (the REST client) reads the same variables itself.
 """
-from __future__ import annotations
 
 import base64
 import os

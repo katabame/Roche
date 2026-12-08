@@ -9,7 +9,6 @@ branch that cannot fast-forward: those need a person.
 State (``$ROCHE_HOME/update.json``): last_check, the pending update
 (commit, version, subjects) and what was already told about it.
 """
-from __future__ import annotations
 
 import json
 import os

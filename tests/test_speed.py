@@ -1,6 +1,5 @@
 """Faster answers: history in the payload, typing from the daemon, the
 hook's queue watch, and latency figures."""
-from __future__ import annotations
 
 import asyncio
 import json
