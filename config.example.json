@@ -79,5 +79,8 @@
     "enabled": true,
     "time": "22:00"
   },
-  "slash_commands": true
+  "slash_commands": true,
+  "memory": true,
+  "memory_recap_days": 7,
+  "memory_notes_max": 20
 }

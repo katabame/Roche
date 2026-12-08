@@ -24,6 +24,7 @@ Setup and operations:
   reminders [--user ID] [--cancel ID]
   edit <message_id> [text|-] / delete <message_id>   Roche's own messages
   report [--send]                    the daily report
+  memory [--user ID|--channel ID] / memory forget ...   what Roche remembers
   slash install|remove               /roche in the servers
   trace [N]                          what became of the last N triggers
   update [--check] [--apply]         look for / apply a new Roche
@@ -293,6 +294,7 @@ def cmd_reply(cfg, args):
     mood = _mood_request(cfg, args)
     poll = _poll_request(args)
     remind = _remind_request(cfg, args)
+    remember = _memory_request(cfg, args, item)
     emojis = args.react or []
     if emojis:
         _policy_allows_reactions(cfg)
@@ -342,6 +344,8 @@ def cmd_reply(cfg, args):
            "files": [f[0] for f in files]}
     if poll:
         res["poll"] = poll["question"]["text"]
+    if remember:
+        res.update(_remember(cfg, item, remember))
     if remind:
         from roche import reminders
 
@@ -383,6 +387,8 @@ def cmd_react(cfg, args):
 def cmd_skip(cfg, args):
     store = Store()
     reason = " ".join(args.reason or [])
+    open_item = store.read().find(args.message_id)
+    remember = _memory_request(cfg, args, open_item) if open_item else None
     with store.transaction() as tx:
         item = tx.settle(args.message_id)
     if item:
@@ -394,8 +400,104 @@ def cmd_skip(cfg, args):
                 slash.delete_original(client_for(cfg), item)
         elif item["kind"] != "initiative":
             reactions.unacknowledge(cfg, client_for(cfg), item)
-    out({"status": "skipped" if item else "not-queued", "message_id": args.message_id,
-         "reason": " ".join(args.reason or [])})
+    res = {"status": "skipped" if item else "not-queued", "message_id": args.message_id,
+           "reason": " ".join(args.reason or [])}
+    if item and remember:
+        res.update(_remember(cfg, item, remember))
+    out(res)
+
+
+def _memory_request(cfg, args, item) -> dict | None:
+    """The recap / notes / forget-me of a reply or skip, checked before
+    anything is sent."""
+    from roche import memory
+
+    recap = getattr(args, "recap", None)
+    notes = [(str((item.get("author") or {}).get("id") or ""), t)
+             for t in getattr(args, "note", None) or []]
+    notes += [(uid, t) for uid, t in getattr(args, "note_about", None) or []]
+    forget = getattr(args, "forget_me", False)
+    if recap is None and not notes and not forget:
+        return None
+    if not cfg["memory"]:
+        raise Usage("memory is off (roche config set memory true)")
+    people = memory.known_people(item)
+    try:
+        if recap is not None:
+            recap = memory.check_text(recap, memory.RECAP_LIMIT, "recap")
+        checked = []
+        for uid, text in notes:
+            if not uid:
+                raise Usage(f"a {item['kind']} item has no person to note about")
+            if uid not in people:
+                raise Usage(f"{uid} is not in this conversation: notes are only about "
+                            "its author, the people mentioned or in its history")
+            checked.append((uid, memory.check_text(text, memory.NOTE_LIMIT, "note")))
+    except memory.MemoryRefused as e:
+        raise Usage(str(e)) from None
+    if forget and not (item.get("author") or {}).get("id"):
+        raise Usage(f"a {item['kind']} item has no person to forget")
+    return {"recap": recap, "notes": checked, "forget": forget}
+
+
+def _remember(cfg, item, req) -> dict:
+    from roche import memory
+
+    res = {}
+    try:
+        if req["forget"]:
+            res["forgotten"] = memory.forget_person(str(item["author"]["id"]))
+        if req["recap"] is not None:
+            memory.set_recap(item, req["recap"])
+            res["recap"] = "kept"
+        if req["notes"]:
+            res["notes"] = memory.add_notes(cfg, item, req["notes"])
+    except OSError as e:  # the reply is out: report, do not fail
+        res["memory_failed"] = str(e)
+    return res
+
+
+def cmd_memory(cfg, args):
+    """What Roche remembers: show it, or forget some or all of it."""
+    from roche import memory
+
+    mem = memory.read()
+    now = time.time()
+    if args.action == "forget":
+        if args.all:
+            memory.forget_all()
+            out({"status": "forgotten", "what": "everything"})
+        elif args.user:
+            n = memory.forget_person(args.user, args.note)
+            out({"status": "forgotten" if n else "nothing to forget", "notes": n})
+        elif args.channel:
+            out({"status": "forgotten" if memory.forget_channel(args.channel)
+                 else "nothing to forget", "channel_id": args.channel})
+        else:
+            raise Usage("say what to forget: --user ID [--note ID], --channel ID or --all")
+        return 0
+    if args.user:
+        rec = mem["people"].get(args.user) or {"name": "", "notes": []}
+        out({"user_id": args.user, "name": rec["name"], "notes": [
+            {"id": n["id"], "text": n["text"], "at": _local(cfg, n["at"]),
+             "private": n.get("private", False), "where": n.get("where")}
+            for n in rec["notes"]]})
+        return 0
+    if args.channel:
+        rec = mem["recaps"].get(args.channel)
+        out({"channel_id": args.channel,
+             "recap": rec and {"text": rec["text"], "at": _local(cfg, rec["at"])}})
+        return 0
+    days = cfg["memory_recap_days"] * 86400
+    out({"memory": "on" if cfg["memory"] else "off",
+         "recaps": [{"channel_id": cid, "channel": r.get("channel"),
+                     "at": _local(cfg, r["at"]), "fresh": now - r["at"] < days,
+                     "text": r["text"]}
+                    for cid, r in sorted(mem["recaps"].items(), key=lambda kv: -kv[1]["at"])],
+         "people": [{"user_id": uid, "name": r["name"], "notes": len(r["notes"])}
+                    for uid, r in sorted(mem["people"].items(),
+                                         key=lambda kv: -kv[1].get("at", 0))]})
+    return 0
 
 
 def _local(cfg, ts: float) -> str:
@@ -715,7 +817,8 @@ LIVE_KEYS = ("presence", "presence_schedule", "timezone", "presence_mood",
              "presence_mood_minutes", "presence_mood_gap_minutes", "reactions",
              # read by the hook or the CLI each time
              "merge_messages", "merge_hold_seconds", "reminders_max_per_user",
-             "reminders_max_days", "initiative", "daily_report")
+             "reminders_max_days", "initiative", "daily_report",
+             "memory", "memory_recap_days", "memory_notes_max")
 
 
 ACTIVITY_FLAGS = ("playing", "listening", "watching", "competing")
@@ -1120,6 +1223,17 @@ def cmd_doctor(cfg, args):
     return doctor.run(cfg)
 
 
+def _memory_args(sp) -> None:
+    sp.add_argument("--recap", metavar="TEXT",
+                    help="the conversation so far, for the next wake (replaces the last)")
+    sp.add_argument("--note", action="append", metavar="TEXT",
+                    help="remember something about the author (repeatable)")
+    sp.add_argument("--note-about", nargs=2, action="append", metavar=("USER_ID", "TEXT"),
+                    help="remember something about someone in the conversation")
+    sp.add_argument("--forget-me", action="store_true",
+                    help="the author asked Roche to forget them")
+
+
 def _poll_args(sp) -> None:
     sp.add_argument("--poll", metavar="QUESTION", help="add a poll to the message")
     sp.add_argument("--option", action="append", metavar="TEXT", help="a poll answer (2-10)")
@@ -1158,6 +1272,7 @@ def build_parser() -> argparse.ArgumentParser:
                         help=f"also show \"{t.capitalize()} TITLE\" (a temporary mood)")
     sp.add_argument("--presence-status", choices=presence.STATUSES)
     _poll_args(sp)
+    _memory_args(sp)
     sp.add_argument("--remind", metavar="WHEN",
                     help="also set a reminder for the person (30m, 21:00, tomorrow 07:30)")
     sp.add_argument("--remind-text", metavar="TEXT", help="what Roche sends then")
@@ -1206,6 +1321,13 @@ def build_parser() -> argparse.ArgumentParser:
     sp = add("skip", cmd_skip, "leave a trigger unanswered")
     sp.add_argument("message_id")
     sp.add_argument("reason", nargs="*")
+    _memory_args(sp)
+    sp = add("memory", cmd_memory, "what Roche remembers (show, or forget)")
+    sp.add_argument("action", nargs="?", choices=["show", "forget"], default="show")
+    sp.add_argument("--user", metavar="ID")
+    sp.add_argument("--note", metavar="NOTE_ID", help="forget only this note")
+    sp.add_argument("--channel", metavar="ID")
+    sp.add_argument("--all", action="store_true", help="forget everything")
 
     add("me", cmd_me, "the bot user")
     add("guilds", cmd_guilds, "servers the bot is in")

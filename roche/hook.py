@@ -118,6 +118,20 @@ def _pending_update() -> dict | None:
     return {"version": p["version"], "changes": p["behind"]} if p else None
 
 
+def _with_memory(cfg, items: list[dict]) -> list[dict]:
+    """Each item gets the channel's recap and notes about its people."""
+    if not cfg["memory"] or not items:
+        return items
+    from roche import memory
+
+    try:
+        mem = memory.read()
+        return [it | memory.for_item(cfg, mem, it) for it in items]
+    except Exception as e:  # noqa: BLE001 - a wake never fails for memory
+        log.info("memory skipped: %s", e)
+        return items
+
+
 def _emojis(store: Store, items: list[dict]) -> dict:
     from roche import emojis
 
@@ -266,8 +280,8 @@ def tick(*, dry: bool = False, now: float | None = None,
     payload = {
         "count": len(items),
         "cli": str(config.PACKAGE_DIR / "bin" / "roche"),
-        "items": [{k: v for k, v in it.items() if k not in INTERNAL_FIELDS}
-                  for it in items],
+        "items": _with_memory(cfg, [{k: v for k, v in it.items() if k not in INTERNAL_FIELDS}
+                                    for it in items]),
         "alerts": alerts,
         # How freely to add reactions (often / sometimes / never).
         "reactions": cfg["reactions"],

@@ -74,6 +74,11 @@ roche skip <message_id> "<reason>"
 roche edit <own message_id> -        # fix one of Roche's own messages (text from stdin)
 roche delete <own message_id>
 roche reminders [--user <id>] [--cancel <reminder id>]
+roche reply <message_id> --recap "<the conversation so far>" --note "<about the author>" - <<'EOF'
+<the reply; recap and notes come back in the next wake>
+EOF
+roche memory [--user <id> | --channel <id>]          # what Roche remembers
+roche memory forget --user <id> [--note <id>] | --channel <id> | --all
 roche queue
 ```
 
@@ -125,6 +130,8 @@ roche config set merge_messages true       # one answer to several messages in a
 roche config set initiative '{"enabled": true, "channel_id": "", "quiet_hours": 3, "from": "09:00", "to": "22:00", "max_per_day": 2}'
 roche config set daily_report '{"enabled": true, "time": "22:00"}'   # a DM to the owners
 roche config set slash_commands true       # /roche talk, /roche status, /roche reminders
+roche config set memory true               # recaps of each channel and notes about people
+roche config set memory_recap_days 7       # a recap older than this is forgotten
 roche restart                              # gateway mode: apply the change
 ```
 

@@ -125,6 +125,11 @@ DEFAULTS: dict = {
     "daily_report": {"enabled": True, "time": "22:00"},
     # /roche slash commands in the servers (registered by the daemon).
     "slash_commands": True,
+    # What the worker remembers between wakes: a recap of each channel's
+    # conversation and notes about people (`roche memory`).
+    "memory": True,
+    "memory_recap_days": 7,
+    "memory_notes_max": 20,
 }
 
 MODES = ("gateway", "rest")
@@ -232,7 +237,7 @@ def validate(cfg: dict) -> list[str]:
     if cfg.get("reactions") not in ("often", "sometimes", "never"):
         errors.append("reactions must be one of often, sometimes, never")
     for key in ("typing", "autostart", "ack_remove", "update_check", "presence_always",
-                "merge_messages", "slash_commands"):
+                "merge_messages", "slash_commands", "memory"):
         if not isinstance(cfg.get(key), bool):
             errors.append(f"{key} must be true or false")
     from roche import presence
@@ -275,6 +280,8 @@ def validate(cfg: dict) -> list[str]:
     for key, low, high in (("merge_hold_seconds", 0, 60),
                            ("reminders_max_per_user", 1, 200),
                            ("reminders_max_days", 1, 366),
+                           ("memory_recap_days", 1, 365),
+                           ("memory_notes_max", 1, 100),
                            ("presence_pool_minutes", 5, 1440),
                            ("update_check_minutes", 10, 10080),
                            ("presence_mood_minutes", 1, 1440),
