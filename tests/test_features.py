@@ -249,13 +249,15 @@ class InitiativeTest(RocheTestCase):
                                "from": "00:00", "to": "00:00", "max_per_day": 2},
                    timezone="+09:00")
 
-    def quiet_for(self, hours, *, by_roche=False):
+    def quiet_for(self, hours, *, by_roche=False, opener=False):
         last = initiative.snowflake_at(time.time() - hours * 3600)
         with Store().transaction() as tx:
             tx.state["last_seen"][TRIGGER_CH] = last
             tx.remember_channel(TRIGGER_CH, "Home #roche", GUILD_ID)
             if by_roche:
                 tx.remember_sent(TRIGGER_CH, [last])
+        if opener:
+            initiative.remember_opener(Store(), [last])
 
     def test_quiet_channel_gets_an_opener(self):
         self.quiet_for(4)
@@ -273,12 +275,33 @@ class InitiativeTest(RocheTestCase):
     def test_not_when_busy_or_roche_spoke_last_or_limit(self):
         self.quiet_for(1)
         self.assertIsNone(initiative.maybe_start(config.load(), Store()))
-        self.quiet_for(5, by_roche=True)
+        self.quiet_for(5, by_roche=True, opener=True)  # an opener nobody answered
         self.assertIsNone(initiative.maybe_start(config.load(), Store()))
         set_config(initiative={"enabled": True, "channel_id": "", "quiet_hours": 3,
                                "from": "00:00", "to": "00:00", "max_per_day": 0})
         self.quiet_for(5)
         self.assertIsNone(initiative.maybe_start(config.load(), Store()))
+
+    def test_after_roches_ordinary_reply(self):
+        """In a channel where Roche answers everyone, its reply is the last
+        message: that must not keep it from opening a new conversation."""
+        self.quiet_for(4, by_roche=True)
+        self.assertIsNotNone(initiative.maybe_start(config.load(), Store()))
+
+    def test_no_second_opener_until_someone_answers(self):
+        self.quiet_for(4)
+        _, payload = hook.tick(wait=0)
+        item = payload["items"][0]
+        out = json.loads(run_cli("reply", item["message_id"], "誰かいる？")[1])
+        opener = out["message_ids"][0]
+        self.assertEqual(Store().read().state["initiative_sent"], [opener])
+        later = time.time() + 4 * 3600
+        with Store().transaction() as tx:  # hours later, still Roche's opener last
+            tx.state["last_seen"][TRIGGER_CH] = opener
+        self.assertIsNone(initiative.maybe_start(config.load(), Store(), now=later))
+        with Store().transaction() as tx:  # someone answered, then it went quiet
+            tx.state["last_seen"][TRIGGER_CH] = str(int(opener) + (1 << 22))
+        self.assertIsNotNone(initiative.maybe_start(config.load(), Store(), now=later))
 
     def test_only_inside_the_hours(self):
         cfg = cfg_with(timezone="+09:00", initiative={

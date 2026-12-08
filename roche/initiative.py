@@ -2,8 +2,10 @@
 within the allowed hours and at most a few times a day, the hook queues
 an "initiative" item, and the worker opens a conversation (or skips).
 
-Never when Roche itself spoke last (no monologue), and never while a
-trigger in that channel is still open. Uses no network: the last message
+Never when the last message is Roche's own opener that nobody answered
+(no monologue), and never while a trigger in that channel is still open.
+Roche's ordinary replies do not count: in a channel where Roche answers
+everyone, its reply is usually the last message. Uses no network: the last message
 comes from the state the daemon or the poller keeps.
 """
 
@@ -13,11 +15,19 @@ from roche import journal, presence
 from roche.triggers import message_epoch
 
 DISCORD_EPOCH_MS = 1420070400000
+OPENERS_KEPT = 20  # ids of Roche's recent openers
 
 
 def snowflake_at(now: float) -> str:
     """A snowflake-shaped id for this moment (sorts with real messages)."""
     return str((int(now * 1000) - DISCORD_EPOCH_MS) << 22)
+
+
+def remember_opener(store, message_ids: list[str]) -> None:
+    """The messages Roche sent to open a conversation (from `roche reply`)."""
+    with store.transaction() as tx:
+        kept = tx.state.get("initiative_sent") or []
+        tx.state["initiative_sent"] = (kept + [str(m) for m in message_ids])[-OPENERS_KEPT:]
 
 
 def _in_window(cfg, now: float) -> bool:
@@ -54,8 +64,8 @@ def maybe_start(cfg, store, now: float | None = None) -> dict | None:
         return None  # nothing known about the channel yet
     if now - message_epoch({"id": last_id}) < quiet:
         return None
-    if last_id in (st.get("sent") or {}):
-        return None  # Roche spoke last: wait for someone else
+    if last_id in (st.get("initiative_sent") or []):
+        return None  # Roche's last opener is still unanswered: no monologue
     info = (st.get("channels") or {}).get(cid) or {}
     item = {"message_id": snowflake_at(now), "channel_id": cid,
             "guild_id": info.get("guild_id"), "channel_name": info.get("name") or cid,

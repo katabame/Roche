@@ -341,6 +341,10 @@ def cmd_reply(cfg, args):
             refused.append(f"{e}: HTTP {err.status}")
     if item["kind"] not in NO_MESSAGE_KINDS:
         reactions.unacknowledge(cfg, client, item)
+    if item["kind"] == "initiative":
+        from roche import initiative
+
+        initiative.remember_opener(store, sent)
     res = {"status": "sent", "channel_id": item["channel_id"], "message_ids": sent,
            "files": [f[0] for f in files]}
     if poll:

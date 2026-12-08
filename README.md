@@ -169,7 +169,7 @@ roche memory                 # 覚えていること（--user <id> / --channel <
 roche memory forget --user <id>     # その人のメモを消す（--channel <id>、--all も）
 ```
 
-`initiative.channel_id` が空なら `trigger_channel_ids` の最初のチャンネルで話しかけます。直前の発言が Roche 自身のとき、まだ答えていない呼びかけがあるとき、`from`〜`to` の時間外は話しかけません。
+`initiative.channel_id` が空なら `trigger_channel_ids` の最初のチャンネルで話しかけます。Roche から話しかけた発言にまだ誰も返していないとき（人への返信で会話が終わっているのは構いません）、まだ答えていない呼びかけがあるとき、`from`〜`to` の時間外は話しかけません。
 
 スラッシュコマンドと投票には、Bot を招待し直す必要があります（`applications.commands` スコープと「投票の作成」権限が加わったため）。`roche connect` が表示する招待リンクを開き直してください。デーモンは各サーバーに `/roche` と `/roche-config` を自動で登録します（手動では `roche slash install` / `remove`）。
 
