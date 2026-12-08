@@ -29,7 +29,7 @@ if [ "$(readlink -f "$CONN_DIR" 2>/dev/null || true)" != "$DIR" ]; then
 fi
 
 if [ "${1:-}" = "--test" ]; then
-    (cd "$DIR/tests" && python3 -W ignore -m unittest -q test_core test_gateway test_attachments test_speed test_autostart test_network test_reactions test_presence test_trace test_update) \
+    (cd "$DIR/tests" && python3 -W ignore -m unittest -q test_core test_gateway test_attachments test_speed test_autostart test_network test_reactions test_presence test_trace test_update test_review) \
         || fail "the self-test failed"
 fi
 echo "INSTALL OK: package $DIR, data $HOME_DIR"

@@ -125,8 +125,11 @@ def poll(cfg, client: rest.Client, store, *, init: bool = False,
                         pass
                 return rows[-size:] if size else []
 
+            # A channel read for the first time (after None) is old talk,
+            # not missed talk: never answer it "late".
             item = triggers.ingest(store, cfg, bot_id, m, channel_name=label, guild_id=gid,
-                                   is_dm=is_dm, parent_id=parent, now=now, history=history)
+                                   is_dm=is_dm, parent_id=parent, now=now, history=history,
+                                   allow_late=after is not None)
             if item:
                 stats["queued"] += 1
                 queued_here = True

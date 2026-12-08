@@ -10,6 +10,7 @@ import copy
 import json
 import os
 import re
+import threading
 from pathlib import Path
 
 PACKAGE_DIR = Path(__file__).resolve().parent.parent
@@ -268,7 +269,10 @@ def save(cfg: dict, path: Path | None = None) -> None:
 
 
 def atomic_write(path: Path, text: str, mode: int = 0o600) -> None:
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    # Unique per process, thread and call: two threads writing the same
+    # file must not share (and rename away) each other's temp file.
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}"
+                         f".{os.urandom(3).hex()}.tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:

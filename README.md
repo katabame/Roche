@@ -219,7 +219,7 @@ VM やデーモンが止まっていた間の発言は、再起動後にまと�
 ## 開発とテスト
 
 ```bash
-cd tests && python3 -m unittest -v test_core test_gateway test_attachments test_speed test_autostart test_network test_reactions test_presence test_trace test_update
+cd tests && python3 -m unittest -v test_core test_gateway test_attachments test_speed test_autostart test_network test_reactions test_presence test_trace test_update test_review
 ```
 
 テストでは、偽の Discord（REST サーバーと Gateway の WebSocket サーバー、`tests/fakes.py`）に対して次の項目を確かめます。

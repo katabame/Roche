@@ -130,18 +130,21 @@ def build_item(msg: dict, cfg, kind: str, *, channel_name: str,
 def ingest(store, cfg, bot_id: str, msg: dict, *, channel_name: str,
            guild_id: str | None, is_dm: bool, parent_id: str | None = None,
            now: float | None = None, history=None,
-           backfilled: bool = False) -> dict | None:
+           backfilled: bool = False, allow_late: bool = True) -> dict | None:
     """Record ``msg`` as seen and enqueue it when it is a trigger.
     Returns the new queue item, or None.
 
     ``history``: the compact messages before ``msg`` (oldest first), or a
-    callable returning them, called (outside the lock) only for a trigger."""
+    callable returning them, called (outside the lock) only for a trigger.
+
+    ``allow_late``: False for messages that were not missed but are just
+    old (a channel read for the first time): only stale_seconds applies."""
     now = time.time() if now is None else now
     kind = classify(msg, cfg, bot_id, is_dm=is_dm, guild_id=guild_id,
                     parent_id=parent_id)
     age = now - message_epoch(msg)
     late = age > cfg["stale_seconds"]
-    fresh = not late or age <= cfg["late_seconds"]
+    fresh = not late or (allow_late and age <= cfg["late_seconds"])
     cid, mid = str(msg["channel_id"]), str(msg["id"])
     with store.transaction() as tx:
         # A trigger is marked seen only together with its queue item below,

@@ -69,12 +69,20 @@ def status_path():
 
 
 def write_status(**fields) -> None:
-    try:
-        cur = json.loads(status_path().read_text())
-    except (FileNotFoundError, ValueError):
-        cur = {}
-    cur.update(fields, updated=time.time())
-    config.atomic_write(status_path(), json.dumps(cur, ensure_ascii=False))
+    """Merge ``fields`` into daemon.json. The daemon (two threads), the
+    hook and the CLI all write it: hold a lock across read and write so
+    no update is lost."""
+    import fcntl
+
+    config.ensure_home()
+    with open(config.home() / "daemon.json.lock", "a+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            cur = json.loads(status_path().read_text())
+        except (FileNotFoundError, ValueError):
+            cur = {}
+        cur.update(fields, updated=time.time())
+        config.atomic_write(status_path(), json.dumps(cur, ensure_ascii=False))
 
 
 class Gateway:
@@ -253,7 +261,12 @@ class Gateway:
         last = 0.0
         while True:
             await asyncio.sleep(PRESENCE_CHECK)
-            pres, source = await asyncio.to_thread(self._current_presence)
+            try:
+                pres, source = await asyncio.to_thread(self._current_presence)
+            except Exception:  # noqa: BLE001 - keep the loop for the next look
+                log.exception("could not work out the presence")
+                await asyncio.sleep(60)
+                continue
             if pres == self.presence_sent or time.monotonic() - last < PRESENCE_MIN_GAP:
                 continue
             await ws.send(json.dumps({"op": 3, "d": presence.payload(pres)}))
@@ -324,8 +337,8 @@ class Gateway:
         async def guarded():
             try:
                 await coro
-            except Exception:  # noqa: BLE001 - a backfill must never kill the session
-                log.exception("backfill failed")
+            except Exception:  # noqa: BLE001 - a side task must never kill the session
+                log.exception("background task failed")
         asyncio.ensure_future(guarded())
 
     def _remember_channel(self, c: dict, gid: str) -> None:
@@ -354,8 +367,9 @@ class Gateway:
             await asyncio.to_thread(self._remember_dm, cid, author)
         size = self.cfg["history_size"]
         buf = self.recent.setdefault(cid, collections.deque(maxlen=max(size, 1)))
-        before = list(buf)
-        buf.append(triggers.compact(m, self.bot_id))
+        before = [r for r in buf if r["id"] != str(m["id"])]
+        if len(before) == len(buf):  # a retry has it already
+            buf.append(triggers.compact(m, self.bot_id))
 
         def history():
             # Called only for a trigger. A channel heard only since the

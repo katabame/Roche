@@ -85,4 +85,5 @@ def outcome(events: list[dict]) -> str:
     return {"replied": "replied", "too-old": "not queued: too old when seen",
             "expired": "dropped: no answer in time", "queued": "waiting for a worker",
             "woken": "with a worker, not answered yet",
-            "error": f"failed to take it: {events[-1].get('error', '?')}"}.get(last, last)
+            "error": f"failed to take it: {events[-1].get('error', '?')}",
+            "reply-failed": f"reply failed: {events[-1].get('error', '?')}"}.get(last, last)

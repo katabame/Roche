@@ -243,6 +243,8 @@ def cmd_reply(cfg, args):
         if getattr(e, "sent", None):
             with store.transaction() as tx:
                 tx.settle(item["message_id"])
+        journal.record("reply-failed", item["message_id"], error=str(e)[:160],
+                       parts=len(getattr(e, "sent", None) or []))
         res = {"status": "failed", "error": str(e), "partly_sent": getattr(e, "sent", [])}
         if getattr(e, "hint", None):
             res["hint"] = e.hint
@@ -607,6 +609,9 @@ def _update(cfg, args, updater):
             if not item or item.get("kind") != "dm" or not item.get("from_owner"):
                 raise Usage("--approved-by must name a queued DM from an owner")
         res = updater.apply()
+        if not res["changes"]:
+            out({"status": "up to date", "version": __version__})
+            return 0
         st = None
         if cfg.mode == "gateway" and (daemon.alive_pid() or cfg["autostart"]):
             old = daemon.status().get("pid")
