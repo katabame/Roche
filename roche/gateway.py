@@ -22,7 +22,7 @@ import random
 import signal
 import time
 
-from roche import config, netenv, presence, reactions, rest, triggers
+from roche import config, journal, netenv, presence, reactions, rest, triggers
 from roche.daemon import boot_id, status as daemon_status, vm_uptime
 from roche.store import Store
 from roche.wsclient import ConnectionClosed, HandshakeError, WebSocket
@@ -47,6 +47,7 @@ FATAL_CLOSE = {
 FRESH_SESSION_CLOSE = {4007, 4009}  # cannot resume; identify again
 TEXT_CHANNEL_TYPES = {0, 5, 10, 11, 12, 15}
 DEFAULT_GATEWAY = "wss://gateway.discord.gg"
+RETRY_DELAYS = (5.0, 30.0, 120.0)  # seconds before taking a failed message again
 PRESENCE_CHECK = 3.0     # seconds between looks at mood / schedule / config
 PRESENCE_MIN_GAP = 15.0  # seconds between two presence updates
 _UNSET = object()
@@ -98,6 +99,7 @@ class Gateway:
         self._typing: dict[str, asyncio.Future] = {}
         self.route = _UNSET  # the proxy URL (or None: direct) that last worked
         self.presence_sent: dict | None = None
+        self._retries: dict[str, int] = {}
 
     # -- lifecycle --------------------------------------------------------
     def stop(self) -> None:
@@ -120,6 +122,9 @@ class Gateway:
             except (ConnectionClosed, HandshakeError, OSError, asyncio.TimeoutError,
                     rest.DiscordError) as e:
                 log.warning("gateway connection lost: %s", e)
+                resume = bool(self.session_id)
+            except Exception:  # noqa: BLE001 - reconnect rather than die (and lose events)
+                log.exception("unexpected error in the gateway session; reconnecting")
                 resume = bool(self.session_id)
             if not resume:
                 self.session_id = self.resume_url = self.seq = None
@@ -370,15 +375,29 @@ class Gateway:
             buf.extend(rows + [triggers.compact(m, self.bot_id)])
             return rows
 
-        item = await asyncio.to_thread(
-            triggers.ingest, self.store, self.cfg, self.bot_id, m,
-            channel_name=name, guild_id=gid, is_dm=is_dm, parent_id=parent,
-            history=history, backfilled=backfill)
+        try:
+            item = await asyncio.to_thread(
+                triggers.ingest, self.store, self.cfg, self.bot_id, m,
+                channel_name=name, guild_id=gid, is_dm=is_dm, parent_id=parent,
+                history=history, backfilled=backfill)
+        except Exception as e:  # noqa: BLE001 - one message must not end the session
+            log.exception("could not take message %s in %s", m.get("id"), cid)
+            attempt = self._retries.get(str(m["id"]), 0)
+            journal.record("error", m["id"], error=f"{type(e).__name__}: {e}"[:160],
+                           attempt=attempt + 1)
+            if attempt < len(RETRY_DELAYS):
+                self._retries[str(m["id"])] = attempt + 1
+                self._spawn(self._retry(m, gid, RETRY_DELAYS[attempt]))
+            return
         if item:
             log.info("queued %s %s in %s", item["kind"], item["message_id"], cid)
             self._start_typing(cid)
             if self.cfg["ack_reaction"]:
                 self._spawn(self._ack(item))
+
+    async def _retry(self, m: dict, gid: str | None, delay: float) -> None:
+        await asyncio.sleep(delay)
+        await self._message(m, guild_id=gid, backfill=True)
 
     async def _ack(self, item: dict) -> None:
         err = await asyncio.to_thread(reactions.acknowledge, self.cfg, self.client, item)

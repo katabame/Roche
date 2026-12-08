@@ -581,7 +581,7 @@ def cmd_trace(cfg, args):
         for e in t["events"]:
             extra = {k: v for k, v in e.items()
                      if k in ("age", "wake", "reason", "waited", "wakes", "backfilled", "parts",
-                              "late_minutes")
+                              "late_minutes", "history_error", "error", "attempt")
                      and v not in (False, None, "")}
             print(f"  {clock(e['at'])}  {e['event']}"
                   + (f"  {json.dumps(extra, ensure_ascii=False)}" if extra else ""))

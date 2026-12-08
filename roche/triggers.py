@@ -142,22 +142,28 @@ def ingest(store, cfg, bot_id: str, msg: dict, *, channel_name: str,
     age = now - message_epoch(msg)
     late = age > cfg["stale_seconds"]
     fresh = not late or age <= cfg["late_seconds"]
+    cid, mid = str(msg["channel_id"]), str(msg["id"])
     with store.transaction() as tx:
-        tx.mark_seen(str(msg["channel_id"]), str(msg["id"]))
-        if not kind:
-            return None
-        if tx.is_known(str(msg["id"])):
+        # A trigger is marked seen only together with its queue item below,
+        # so one that fails on the way is still found by the next backfill.
+        if not kind or tx.is_known(mid) or not fresh:
+            tx.mark_seen(cid, mid)
+        if not kind or tx.is_known(mid):
             return None
         if not fresh:
-            tx.settle(str(msg["id"]))  # journal it once, not at every backfill
+            tx.settle(mid)  # journal it once, not at every backfill
     if not fresh:
         journal.record("too-old", msg["id"], kind=kind, channel=channel_name,
                        author=_author(msg), text=journal.snippet(msg.get("content")),
                        created_at=round(message_epoch(msg)), age=round(age),
                        backfilled=backfilled)
         return None
+    history_error = None
     if callable(history):
-        history = history()
+        try:
+            history = history()
+        except Exception as e:  # noqa: BLE001 - history is a help, the trigger is not
+            history, history_error = [], f"{type(e).__name__}: {e}"[:160]
     item = build_item(msg, cfg, kind, channel_name=channel_name,
                       guild_id=guild_id, now=now, history=history)
     if backfilled:
@@ -167,12 +173,13 @@ def ingest(store, cfg, bot_id: str, msg: dict, *, channel_name: str,
         item["late"] = True
         item["late_minutes"] = int(age // 60)
     with store.transaction() as tx:
+        tx.mark_seen(cid, mid)
         if not tx.enqueue(item):
             return None
     journal.record("queued", msg["id"], kind=kind, channel=channel_name,
                    author=_author(msg), text=journal.snippet(msg.get("content")),
                    created_at=round(message_epoch(msg)), backfilled=backfilled,
-                   late_minutes=item.get("late_minutes"))
+                   late_minutes=item.get("late_minutes"), history_error=history_error)
     return item
 
 

@@ -121,6 +121,7 @@ roche config set presence_schedule '[{"from":"23:00","to":"07:00","status":"idle
 | `not queued: too old when seen` | VM やデーモンが止まっていた間の発言で、見つけたときには `late_seconds`（既定12時間）より古かった |
 | `dropped: no answer in time` | キューに入ったが、`stale_seconds`（既定1時間）以内に誰も答えなかった（Muse が起こされなかった、または答えなかった） |
 | `waiting for a worker` / `with a worker, not answered yet` | 処理中 |
+| `failed to take it: <エラー>` | 受信したがキューに入れる途中で失敗した。5秒・30秒・2分後に自動で取り直す（成功すれば `queued` が続く） |
 
 VM やデーモンが止まっていた間の発言は、再起動後にまとめて拾います。1時間より古いものは `"late": true` として Muse に渡り、遅れたことをひとこと添えて答えます（時機を逸したものはスキップ）。
 

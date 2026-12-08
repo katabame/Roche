@@ -14,6 +14,7 @@ one to another host.
 """
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import random
@@ -162,7 +163,10 @@ class Client:
                     time.sleep(2 ** attempt + random.random())
                     continue
                 raise DiscordError(e.code, payload, method, path) from None
-            except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
+            except (urllib.error.URLError, OSError, http.client.HTTPException, ValueError) as e:
+                # OSError covers ssl.SSLError and resets while reading the
+                # body; HTTPException an IncompleteRead; ValueError a body
+                # cut short (bad JSON). All are network trouble.
                 if attempt < retries and method == "GET":
                     time.sleep(2 ** attempt + random.random())
                     continue
