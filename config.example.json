@@ -47,8 +47,20 @@
   "presence_always": true,
   "presence_pool": [
     "のんびり中",
+    {
+      "type": "listening",
+      "activity": "雨の音"
+    },
+    "メンションで呼んでね",
+    {
+      "type": "playing",
+      "activity": "しりとり"
+    },
     "お話し相手募集中",
-    "メンションで呼んでね"
+    {
+      "type": "watching",
+      "activity": "窓の外の雲"
+    }
   ],
   "presence_pool_minutes": 60
 }

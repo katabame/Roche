@@ -103,12 +103,16 @@ Gateway の IDENTIFY では、トークンを JSON 本文に入れて送りま�
 ```bash
 roche presence                                      # 今の表示と、その出どころ
 roche presence "お庭でひなたぼっこ中" --status online
-roche presence "雨の音" --type listening --for 30m   # 種類: custom, playing, listening, watching, competing
+roche presence --listening "雨の音" --for 30m        # 「雨の音を聴いています」（30分だけ）
+roche presence --playing "しりとり"                  # 「しりとりをプレイ中」
+roche presence --watching "夕焼け"                   # 「夕焼けを視聴中」
 roche presence --clear-mood
 roche config set presence_schedule '[{"from":"23:00","to":"07:00","status":"idle","activity":"すやすや…"},{"from":"12:00","to":"13:00","activity":"お昼ごはん🍙"}]'
 ```
 
-**常に何か表示する**：上の3つのどれにも文字列がないとき（いつものステータスが空、時間帯の指定が状態だけ、など）は、`presence_pool` の候補から1つを表示します。候補は `presence_pool_minutes`（既定60分）ごとに入れ替わります。オンライン状態は元の設定のまま使います。既定の候補は「のんびり中」「お話し相手募集中」「メンションで呼んでね」の3つです。
+**常に何か表示する**：上の3つのどれにも文字列がないとき（いつものステータスが空、時間帯の指定が状態だけ、など）は、`presence_pool` の候補から1つを表示します。候補は `presence_pool_minutes`（既定60分）ごとに入れ替わります。オンライン状態は元の設定のまま使います。既定の候補は「のんびり中」「雨の音を聴いています」「メンションで呼んでね」「しりとりをプレイ中」「お話し相手募集中」「窓の外の雲を視聴中」の6つです。
+
+Muse は会話の内容に合わせて、`roche reply ... --listening "曲名"`（聴いています）、`--playing`（プレイ中）、`--watching`（視聴中）、`--competing`（参加中）でステータスを変えます。Discord が動詞を付けて表示するので、Muse は題名だけを書きます。
 
 ```bash
 roche config set presence_pool '["お庭でひなたぼっこ中", "メンションで呼んでね", {"activity": "雨の音", "type": "listening"}]'

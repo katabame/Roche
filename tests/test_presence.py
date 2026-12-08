@@ -214,3 +214,39 @@ class PoolTest(RocheTestCase):
         self.assertTrue(config.validate(cfg_with(presence_pool=["x" * 129])))
         self.assertTrue(config.validate(cfg_with(presence_pool_minutes=1)))
         self.assertFalse(config.validate(cfg_with(presence_pool=self.POOL)))
+
+
+class ActivityFlagTest(RocheTestCase):
+    def test_presence_flags(self):
+        run_cli("presence", "--watching", "夕焼け")
+        self.assertEqual(config.load()["presence"],
+                         {"status": "online", "type": "watching", "activity": "夕焼け"})
+        rc, out, _ = run_cli("presence", "--listening", "雨の音", "--for", "1h")
+        self.assertEqual(json.loads(out)["now"], "online, Listening to 雨の音")
+        self.assertEqual(run_cli("presence", "--playing", "a", "--watching", "b")[0], 2)
+        self.assertEqual(run_cli("presence", "text", "--playing", "b")[0], 2)
+
+    def test_reply_flags(self):
+        m = self.fake.add(message(TRIGGER_CH, OTHER_ID, "この曲いいよ"))
+        triggers.ingest(Store(), config.load(), BOT_ID, m, channel_name="Home #roche",
+                        guild_id=GUILD_ID, is_dm=False)
+        rc, out, err = run_cli("reply", m["id"], "--listening", "おすすめされた曲", "-",
+                               stdin="聴いてみるね！\n")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(json.loads(out)["presence"], "online, Listening to おすすめされた曲")
+        self.assertEqual(presence.read_mood()["type"], "listening")
+        self.assertEqual(self.fake.posted()[-1]["body"]["content"], "聴いてみるね！")
+
+    def test_reply_two_activities_refused_before_sending(self):
+        m = self.fake.add(message(TRIGGER_CH, OTHER_ID, "x"))
+        triggers.ingest(Store(), config.load(), BOT_ID, m, channel_name="Home #roche",
+                        guild_id=GUILD_ID, is_dm=False)
+        rc, _, _ = run_cli("reply", m["id"], "y", "--presence", "a", "--playing", "b")
+        self.assertEqual(rc, 2)
+        self.assertEqual(self.fake.posted(), [])
+
+    def test_default_pool_mixes_activities(self):
+        kinds = {(x.get("type") if isinstance(x, dict) else "custom")
+                 for x in config.DEFAULTS["presence_pool"]}
+        self.assertEqual(kinds, {"custom", "listening", "playing", "watching"})
+        self.assertFalse(config.validate(config.load()))

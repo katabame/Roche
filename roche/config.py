@@ -70,7 +70,14 @@ DEFAULTS: dict = {
     # text, show a line from presence_pool (text, or {"activity", "type"}),
     # a different one every presence_pool_minutes.
     "presence_always": True,
-    "presence_pool": ["のんびり中", "お話し相手募集中", "メンションで呼んでね"],
+    "presence_pool": [
+        "のんびり中",
+        {"type": "listening", "activity": "雨の音"},
+        "メンションで呼んでね",
+        {"type": "playing", "activity": "しりとり"},
+        "お話し相手募集中",
+        {"type": "watching", "activity": "窓の外の雲"},
+    ],
     "presence_pool_minutes": 60,
     # Look for a new Roche on the checkout's upstream branch this often,
     # and tell about it (once per version) by owner DM, to Muse, or both.

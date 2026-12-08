@@ -3,7 +3,8 @@
 Worker commands, for answering what the hook handed out:
   context <message_id> [--limit N]   recent messages before a queued trigger
   typing  <message_id>               show "typing..." in its channel
-  reply   <message_id> [text|-] [--file PATH]... [--react EMOJI]... [--presence TEXT]
+  reply   <message_id> [text|-] [--file PATH]... [--react EMOJI]...
+          [--presence TEXT | --playing/--listening/--watching TITLE]
                                      answer it (text from stdin with -), with files
   react   <message_id> <emoji>       add a reaction to it
   skip    <message_id> [reason]      deliberately leave it unanswered
@@ -21,7 +22,8 @@ Setup and operations:
   doctor                             check everything, with fixes
   trace [N]                          what became of the last N triggers
   update [--check] [--apply]         look for / apply a new Roche
-  presence [TEXT] [--type T] [--status S] [--for 2h] [--clear-mood]
+  presence [TEXT | --playing/--listening/--watching TITLE] [--status S] [--for 2h]
+           [--clear-mood]
                                      show / change the bot's status, no restart
   netcheck                           which network routes reach Discord
 
@@ -479,16 +481,35 @@ LIVE_KEYS = ("presence", "presence_schedule", "timezone", "presence_mood",
              "presence_mood_minutes", "presence_mood_gap_minutes", "reactions")
 
 
+ACTIVITY_FLAGS = ("playing", "listening", "watching", "competing")
+
+
+def _activity_flag(args, text_attr: str, type_attr: str) -> tuple[str | None, str | None]:
+    """(text, type) from `--listening "雨の音"` and friends, or from the
+    plain text option with its --type. Two at once is a usage error."""
+    given = [(t, getattr(args, t)) for t in ACTIVITY_FLAGS if getattr(args, t, None) is not None]
+    text = getattr(args, text_attr, None)
+    if isinstance(text, list):
+        text = " ".join(text) if text else None
+    if len(given) > 1 or (given and (text is not None or getattr(args, type_attr, None))):
+        raise Usage("give one activity: text (with --type), or one of "
+                    + ", ".join(f"--{t}" for t in ACTIVITY_FLAGS))
+    if given:
+        return given[0][1], given[0][0]
+    return text, getattr(args, type_attr, None)
+
+
 def _mood_request(cfg, args) -> dict | None:
-    """The worker's `--presence`, checked before anything is sent."""
-    text = getattr(args, "presence", None)
+    """The worker's `--presence` (or `--listening` ...), checked before
+    anything is sent."""
+    text, kind = _activity_flag(args, "presence", "presence_type")
     if text is None:
         return None
     if cfg.mode != "gateway":
         raise Usage("the presence can only change in gateway mode")
     if cfg["presence_mood"] == "never":
         raise Usage("presence changes are turned off (`presence_mood: never`)")
-    p = {"activity": text, "type": args.presence_type or "custom",
+    p = {"activity": text, "type": kind or "custom",
          "status": args.presence_status or presence.effective(cfg)[0]["status"]}
     errors = presence.check_entry(p, "presence")
     if errors:
@@ -516,13 +537,14 @@ def _duration(text: str) -> int:
 
 def cmd_presence(cfg, args):
     """Show or change what the bot shows in the member list, without restart."""
-    changing = args.text or args.status or args.type
+    text, kind = _activity_flag(args, "text", "type")
+    changing = text is not None or args.status or kind
     if args.clear_mood:
         out({"mood": "cleared" if presence.clear_mood() else "none"})
     elif changing:
         current = presence.normalize(cfg["presence"])
-        new = {"activity": " ".join(args.text) if args.text else current["activity"],
-               "type": args.type or ("custom" if args.text else current["type"]),
+        new = {"activity": text if text is not None else current["activity"],
+               "type": kind or ("custom" if text is not None else current["type"]),
                "status": args.status or current["status"]}
         errors = presence.check_entry(new, "presence")
         if errors:
@@ -883,6 +905,9 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--presence", metavar="TEXT",
                     help="also change the bot's status to fit the mood (temporary)")
     sp.add_argument("--presence-type", choices=list(presence.TYPES))
+    for t in ACTIVITY_FLAGS:
+        sp.add_argument(f"--{t}", metavar="TITLE",
+                        help=f"also show \"{t.capitalize()} TITLE\" (a temporary mood)")
     sp.add_argument("--presence-status", choices=presence.STATUSES)
     sp = add("react", cmd_react, "react to a trigger")
     sp.add_argument("message_id")
@@ -901,6 +926,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--type", choices=list(presence.TYPES),
                     help="custom (default), playing, listening, watching, competing")
     sp.add_argument("--status", choices=presence.STATUSES)
+    for t in ACTIVITY_FLAGS:
+        sp.add_argument(f"--{t}", metavar="TITLE", help=f"show \"{t.capitalize()} TITLE\"")
     sp.add_argument("--for", dest="for_", metavar="DURATION",
                     help="only for a while (30m, 2h): a mood over the base and schedule")
     sp.add_argument("--clear-mood", action="store_true", help="end the current mood")

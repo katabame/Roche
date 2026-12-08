@@ -152,6 +152,7 @@ def set_mood(p: dict, seconds: float, *, by: str, now: float | None = None) -> d
     if errors:
         raise PresenceError("; ".join(errors))
     mood = {**normalize(p), "until": now + seconds, "set_at": now, "by": by}
+    config.ensure_home()
     config.atomic_write(mood_path(), json.dumps(mood, ensure_ascii=False))
     return mood
 
