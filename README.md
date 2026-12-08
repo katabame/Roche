@@ -108,6 +108,14 @@ roche presence --clear-mood
 roche config set presence_schedule '[{"from":"23:00","to":"07:00","status":"idle","activity":"すやすや…"},{"from":"12:00","to":"13:00","activity":"お昼ごはん🍙"}]'
 ```
 
+**常に何か表示する**：上の3つのどれにも文字列がないとき（いつものステータスが空、時間帯の指定が状態だけ、など）は、`presence_pool` の候補から1つを表示します。候補は `presence_pool_minutes`（既定60分）ごとに入れ替わります。オンライン状態は元の設定のまま使います。既定の候補は「のんびり中」「お話し相手募集中」「メンションで呼んでね」の3つです。
+
+```bash
+roche config set presence_pool '["お庭でひなたぼっこ中", "メンションで呼んでね", {"activity": "雨の音", "type": "listening"}]'
+roche config set presence_pool_minutes 30
+roche config set presence_always false   # 空のままにする
+```
+
 デーモンは数秒ごとに確認し、変わったときだけ Discord に送ります（連続した変更は15秒に1回まで）。Bot のカスタムステータスには、絵文字アイコンは付けられません（文中の絵文字は表示されます）。ステータスは全サーバーで公開されるため、Muse には DM の内容など私的なことを書かないよう WORKER.md で指示しています。
 
 ## Roche の更新

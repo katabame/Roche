@@ -475,6 +475,7 @@ def cmd_config(cfg, args):
 
 
 LIVE_KEYS = ("presence", "presence_schedule", "timezone", "presence_mood",
+             "presence_always", "presence_pool", "presence_pool_minutes",
              "presence_mood_minutes", "presence_mood_gap_minutes", "reactions")
 
 
@@ -542,6 +543,9 @@ def cmd_presence(cfg, args):
                     f"{time.strftime('%H:%M', time.localtime(mood['until']))} (by {mood['by']})"
                     if mood else None),
            "schedule_slot": f"{slot['from']}-{slot['to']}" if slot else None,
+           "pool": (f"{len(cfg['presence_pool'])} line(s), next change every "
+                    f"{cfg['presence_pool_minutes']} min" if cfg["presence_always"]
+                    else "off"),
            "local_time": presence.local_now(cfg).strftime("%H:%M %Z")}
     sent = daemon.status().get("presence")
     if cfg.mode != "gateway":

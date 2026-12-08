@@ -172,11 +172,46 @@ def clear_mood() -> bool:
 
 
 def effective(cfg, now: float | None = None) -> tuple[dict, str]:
-    """(presence, where it comes from: mood / schedule / base)."""
+    """(presence, where it comes from: mood / schedule / base), with a
+    line from presence_pool when it would show no text."""
+    now = time.time() if now is None else now
     mood = read_mood(now)
     if mood:
-        return normalize(mood), "mood"
-    slot = scheduled(cfg, now)
-    if slot:
-        return normalize(slot), f"schedule {slot['from']}-{slot['to']}"
-    return normalize(cfg["presence"]), "base"
+        p, source = normalize(mood), "mood"
+    else:
+        slot = scheduled(cfg, now)
+        if slot:
+            p, source = normalize(slot), f"schedule {slot['from']}-{slot['to']}"
+        else:
+            p, source = normalize(cfg["presence"]), "base"
+    if not p["activity"] and cfg["presence_always"]:
+        line = pool_line(cfg, now)
+        if line:
+            p = {**p, "type": line.get("type", "custom"), "activity": line["activity"]}
+            source += " + pool"
+    return p, source
+
+
+def pool_line(cfg, now: float) -> dict | None:
+    """The pool's line for this time: all daemons and CLIs agree without
+    any state, and it changes every presence_pool_minutes."""
+    pool = [x if isinstance(x, dict) else {"activity": x} for x in cfg["presence_pool"]]
+    pool = [x for x in pool if x.get("activity")]
+    if not pool:
+        return None
+    period = cfg["presence_pool_minutes"] * 60
+    return pool[int(now // period) % len(pool)]
+
+
+def check_pool(pool) -> list[str]:
+    if not isinstance(pool, list):
+        return ["presence_pool must be a list"]
+    errors = []
+    for i, x in enumerate(pool):
+        if isinstance(x, str):
+            x = {"activity": x}
+        if not isinstance(x, dict):
+            errors.append(f"presence_pool[{i}] must be text or an object")
+            continue
+        errors += check_entry(x, f"presence_pool[{i}]")
+    return errors

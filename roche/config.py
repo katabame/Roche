@@ -66,6 +66,12 @@ DEFAULTS: dict = {
     "presence_mood": "sometimes",
     "presence_mood_minutes": 120,
     "presence_mood_gap_minutes": 10,
+    # Never show an empty status: when mood, schedule and base have no
+    # text, show a line from presence_pool (text, or {"activity", "type"}),
+    # a different one every presence_pool_minutes.
+    "presence_always": True,
+    "presence_pool": ["のんびり中", "お話し相手募集中", "メンションで呼んでね"],
+    "presence_pool_minutes": 60,
     # Look for a new Roche on the checkout's upstream branch this often,
     # and tell about it (once per version) by owner DM, to Muse, or both.
     # Nothing is installed until a person says so.
@@ -198,7 +204,7 @@ def validate(cfg: dict) -> list[str]:
         errors.append("ack_reaction must be an emoji (or empty)")
     if cfg.get("reactions") not in ("often", "sometimes", "never"):
         errors.append("reactions must be one of often, sometimes, never")
-    for key in ("typing", "autostart", "ack_remove", "update_check"):
+    for key in ("typing", "autostart", "ack_remove", "update_check", "presence_always"):
         if not isinstance(cfg.get(key), bool):
             errors.append(f"{key} must be true or false")
     from roche import presence
@@ -209,6 +215,7 @@ def validate(cfg: dict) -> list[str]:
     else:
         errors += presence.check_entry(pres, "presence")
     errors += presence.check_schedule(cfg.get("presence_schedule"))
+    errors += presence.check_pool(cfg.get("presence_pool"))
     if not isinstance(cfg.get("timezone"), str):
         errors.append("timezone must be text")
     else:
@@ -217,7 +224,8 @@ def validate(cfg: dict) -> list[str]:
         errors.append("presence_mood must be one of often, sometimes, never")
     if cfg.get("update_notify") not in ("both", "dm", "muse", "off"):
         errors.append("update_notify must be one of both, dm, muse, off")
-    for key, low, high in (("update_check_minutes", 10, 10080),
+    for key, low, high in (("presence_pool_minutes", 5, 1440),
+                           ("update_check_minutes", 10, 10080),
                            ("presence_mood_minutes", 1, 1440),
                            ("presence_mood_gap_minutes", 0, 1440)):
         val = cfg.get(key)

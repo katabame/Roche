@@ -109,6 +109,7 @@ roche presence "雨の音" --type listening --for 2h   # only for a while
 roche presence --clear-mood                # back to schedule / usual status
 roche config set presence_schedule '[{"from":"23:00","to":"07:00","status":"idle","activity":"すやすや…"}]'
 roche config set timezone Asia/Tokyo       # for the schedule ("" = VM local time)
+roche config set presence_pool '["のんびり中", {"activity": "雨の音", "type": "listening"}]'   # shown when nothing else has text
 roche config set presence_mood sometimes   # the worker's mood changes: often | sometimes | never
 roche restart                              # gateway mode: apply the change
 ```

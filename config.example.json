@@ -43,5 +43,12 @@
   "presence_mood_gap_minutes": 10,
   "update_check": true,
   "update_check_minutes": 60,
-  "update_notify": "both"
+  "update_notify": "both",
+  "presence_always": true,
+  "presence_pool": [
+    "のんびり中",
+    "お話し相手募集中",
+    "メンションで呼んでね"
+  ],
+  "presence_pool_minutes": 60
 }

@@ -173,3 +173,44 @@ class LiveUpdateTest(RocheTestCase):
         self.assertEqual(sent[1]["d"]["status"], "online")
         st = json.loads(gateway.status_path().read_text())
         self.assertEqual(st["presence"]["source"], "mood")
+
+
+class PoolTest(RocheTestCase):
+    POOL = ["のんびり中", {"activity": "雨の音", "type": "listening"}, "お庭にいるよ"]
+
+    def cfg(self, **over):
+        return cfg_with(presence_pool=self.POOL, presence_pool_minutes=60,
+                        presence_schedule=NIGHT, timezone="+09:00", **over)
+
+    def test_empty_status_gets_a_pool_line_that_rotates(self):
+        cfg = self.cfg()
+        seen = [presence.effective(cfg, at(15) + h * 3600) for h in range(3)]
+        self.assertEqual({p["activity"] for p, _ in seen}, {"のんびり中", "雨の音", "お庭にいるよ"})
+        self.assertTrue(all(src == "base + pool" for _, src in seen))
+        listening = [p for p, _ in seen if p["activity"] == "雨の音"][0]
+        self.assertEqual(listening["type"], "listening")
+        # same line throughout the hour
+        self.assertEqual(presence.effective(cfg, at(15, 1))[0],
+                         presence.effective(cfg, at(15, 59))[0])
+
+    def test_text_set_anywhere_wins_and_status_is_kept(self):
+        cfg = self.cfg(presence={"status": "online", "activity": "庭にいるよ"})
+        self.assertEqual(presence.effective(cfg, at(15)), (
+            {"status": "online", "type": "custom", "activity": "庭にいるよ"}, "base"))
+        self.assertEqual(presence.effective(cfg, at(2))[0]["activity"], "すやすや…")
+        slot_without_text = cfg_with(presence_pool=["のんびり中"], timezone="+09:00",
+                                     presence_schedule=[{"from": "00:00", "to": "06:00",
+                                                         "status": "idle"}])
+        p, src = presence.effective(slot_without_text, at(3))
+        self.assertEqual((p["status"], p["activity"], src),
+                         ("idle", "のんびり中", "schedule 00:00-06:00 + pool"))
+
+    def test_off_and_empty_pool(self):
+        self.assertEqual(presence.effective(self.cfg(presence_always=False), at(15))[0]["activity"], "")
+        self.assertEqual(presence.effective(cfg_with(presence_pool=[]), at(15))[0]["activity"], "")
+
+    def test_validation(self):
+        self.assertTrue(config.validate(cfg_with(presence_pool=[{"activity": "x", "type": "streaming"}])))
+        self.assertTrue(config.validate(cfg_with(presence_pool=["x" * 129])))
+        self.assertTrue(config.validate(cfg_with(presence_pool_minutes=1)))
+        self.assertFalse(config.validate(cfg_with(presence_pool=self.POOL)))
