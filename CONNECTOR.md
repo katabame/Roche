@@ -63,8 +63,17 @@ EOF
 roche reply <message_id> --react 🎉 - <<'EOF'
 <the reply, with a reaction on the trigger (up to 3 --react)>
 EOF
+roche reply <message_id> --remind 30m --remind-text "<what to say then>" - <<'EOF'
+<the reply; Roche mentions the person at that time>
+EOF
+roche reply <message_id> --poll "<question>" --option "<A>" --option "<B>" - <<'EOF'
+<the reply, with a poll (2-10 options, --poll-hours 1-768, --poll-multi)>
+EOF
 roche react <message_id> <emoji>
 roche skip <message_id> "<reason>"
+roche edit <own message_id> -        # fix one of Roche's own messages (text from stdin)
+roche delete <own message_id>
+roche reminders [--user <id>] [--cancel <reminder id>]
 roche queue
 ```
 
@@ -112,6 +121,10 @@ roche config set presence_schedule '[{"from":"23:00","to":"07:00","status":"idle
 roche config set timezone Asia/Tokyo       # for the schedule ("" = VM local time)
 roche config set presence_pool '["のんびり中", {"activity": "雨の音", "type": "listening"}]'   # shown when nothing else has text
 roche config set presence_mood sometimes   # the worker's mood changes: often | sometimes | never
+roche config set merge_messages true       # one answer to several messages in a row
+roche config set initiative '{"enabled": true, "channel_id": "", "quiet_hours": 3, "from": "09:00", "to": "22:00", "max_per_day": 2}'
+roche config set daily_report '{"enabled": true, "time": "22:00"}'   # a DM to the owners
+roche config set slash_commands true       # /roche talk, /roche status, /roche reminders
 roche restart                              # gateway mode: apply the change
 ```
 

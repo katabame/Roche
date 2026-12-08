@@ -114,14 +114,10 @@ def due(cfg, now: float | None = None) -> bool:
 def start_background_check() -> None:
     """Run ``roche update --check --notify`` detached, so the hook never
     waits for the network. Marks the check as started at once."""
+    from roche import daemon
+
     write_state(last_check=time.time())
-    subprocess.Popen(
-        [sys.executable, "-c",
-         "import sys; sys.path[0] = sys.argv.pop(1); from roche.cli import main; "
-         "sys.exit(main(sys.argv[1:]))",
-         str(config.PACKAGE_DIR), "update", "--check", "--notify"],
-        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        start_new_session=True, env=dict(os.environ))
+    daemon.spawn_cli("update", "--check", "--notify")
 
 
 # -- telling people ------------------------------------------------------------

@@ -10,10 +10,11 @@ from __future__ import annotations
 
 import time
 
-from roche import reactions, rest, triggers
+from roche import emojis, reactions, rest, triggers
 from roche.gateway import TEXT_CHANNEL_TYPES, fetch_after
 
 FORBIDDEN_RETRY = 3600
+EMOJI_REFRESH = 3600
 
 
 def _bot_id(cfg, client) -> str:
@@ -51,7 +52,14 @@ def poll(cfg, client: rest.Client, store, *, init: bool = False,
 
     targets = []  # (channel_id, after, channel_name, guild_id, parent_id, is_dm)
     record = {}
+    emojis_at = dict(snapshot.get("emojis_at") or {})
     for gid in gids:
+        if now - emojis_at.get(gid, 0) > EMOJI_REFRESH:
+            emojis_at[gid] = now
+            try:
+                emojis.save(store, gid, client.get(f"/guilds/{gid}/emojis") or [])
+            except rest.DiscordError:
+                pass
         chans = client.get(f"/guilds/{gid}/channels") or []
         try:
             chans += (client.get(f"/guilds/{gid}/threads/active") or {}).get("threads", [])
@@ -144,4 +152,5 @@ def poll(cfg, client: rest.Client, store, *, init: bool = False,
         tx.state["forbidden"] = {k: v for k, v in forbidden.items()
                                  if now - v < FORBIDDEN_RETRY}
         tx.state["last_poll"] = now
+        tx.state["emojis_at"] = emojis_at
     return stats

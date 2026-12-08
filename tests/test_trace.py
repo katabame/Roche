@@ -53,6 +53,7 @@ class LateTest(RocheTestCase):
 
 class JournalTest(RocheTestCase):
     def test_reply_skip_and_expiry_are_traced(self):
+        set_config(merge_messages=False)  # three messages from one person
         a = ingest(sent_ago(5, "ねえロチェ"))
         b = ingest(sent_ago(4, "ただいま"))
         c = ingest(sent_ago(3, "おーい"))

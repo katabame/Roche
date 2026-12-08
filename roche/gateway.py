@@ -22,7 +22,8 @@ import random
 import signal
 import time
 
-from roche import config, journal, netenv, presence, reactions, rest, triggers
+from roche import (config, emojis, journal, netenv, presence, reactions, reminders, rest,
+                   slash, triggers)
 from roche.daemon import boot_id, status as daemon_status, vm_uptime
 from roche.store import Store
 from roche.wsclient import ConnectionClosed, HandshakeError, WebSocket
@@ -30,10 +31,15 @@ from roche.wsclient import ConnectionClosed, HandshakeError, WebSocket
 log = logging.getLogger("roche.gateway")
 
 GUILDS = 1 << 0
+GUILD_EXPRESSIONS = 1 << 3          # emoji updates
 GUILD_MESSAGES = 1 << 9
+GUILD_MESSAGE_TYPING = 1 << 11      # to wait while a person is still typing
 DIRECT_MESSAGES = 1 << 12
+DIRECT_MESSAGE_TYPING = 1 << 14
 MESSAGE_CONTENT = 1 << 15
-INTENTS = GUILDS | GUILD_MESSAGES | DIRECT_MESSAGES | MESSAGE_CONTENT
+INTENTS = (GUILDS | GUILD_EXPRESSIONS | GUILD_MESSAGES | GUILD_MESSAGE_TYPING
+           | DIRECT_MESSAGES | DIRECT_MESSAGE_TYPING | MESSAGE_CONTENT)
+REMINDER_CHECK = 10.0  # seconds between looks for due reminders
 
 FATAL_CLOSE = {
     4004: "Discord rejected the bot token (reset it and run `roche connect` again)",
@@ -109,6 +115,7 @@ class Gateway:
         self.route = _UNSET  # the proxy URL (or None: direct) that last worked
         self.presence_sent: dict | None = None
         self._retries: dict[str, int] = {}
+        self.app_id = cfg["application_id"] or None
 
     # -- lifecycle --------------------------------------------------------
     def stop(self) -> None:
@@ -309,6 +316,7 @@ class Gateway:
             self.resume_url = d.get("resume_gateway_url")
             user = d.get("user") or {}
             self.bot_id = str(user.get("id", self.bot_id))
+            self.app_id = str((d.get("application") or {}).get("id") or self.app_id or "") or None
             log.info("ready as %s (%s), %d servers", user.get("username"), self.bot_id,
                      len(d.get("guilds") or []))
             write_status(state="ready", pid=os.getpid(), since=time.time(),
@@ -325,6 +333,19 @@ class Gateway:
                 self._remember_channel(c, gid)
             if not self.cfg["guild_ids"] or gid in self.cfg["guild_ids"]:
                 self._spawn(self._backfill(gid, chans))
+                # In event order (not spawned), so a later GUILD_EMOJIS_UPDATE
+                # can never be overwritten by this older list.
+                await asyncio.to_thread(emojis.save, self.store, gid, d.get("emojis") or [])
+                if self.cfg["slash_commands"]:
+                    self._spawn(self._register_slash(gid))
+        elif event == "GUILD_EMOJIS_UPDATE":
+            await asyncio.to_thread(emojis.save, self.store, str(d.get("guild_id")),
+                                    d.get("emojis") or [])
+        elif event == "TYPING_START":
+            await asyncio.to_thread(self._note_typing, str(d.get("channel_id")),
+                                    str(d.get("user_id")))
+        elif event == "INTERACTION_CREATE":
+            await self._interaction(d)
         elif event in ("CHANNEL_CREATE", "CHANNEL_UPDATE", "THREAD_CREATE", "THREAD_UPDATE"):
             if d.get("guild_id"):
                 self._remember_channel(d, str(d["guild_id"]))
@@ -332,6 +353,77 @@ class Gateway:
             self.guild_names.pop(str(d.get("id")), None)
         elif event == "MESSAGE_CREATE":
             await self._message(d)
+
+    # -- a person still typing: hold their trigger to answer them once ----
+    def _note_typing(self, cid: str, uid: str) -> None:
+        key = f"{cid}:{uid}"
+        snap = self.store.read()
+        if not any(it["channel_id"] == cid and (it.get("author") or {}).get("id") == uid
+                   for it in snap.queue):
+            return  # nothing of theirs waits: nothing to hold
+        now = time.time()
+        with self.store.transaction() as tx:
+            typing = tx.state.setdefault("typing", {})
+            for k in [k for k, t in typing.items() if now - t > 60]:
+                del typing[k]
+            typing[key] = now
+
+    # -- /roche -----------------------------------------------------------
+    async def _register_slash(self, gid: str) -> None:
+        if not self.app_id:
+            return
+        want = f"{slash.command_hash()}:{self.app_id}"
+        if (self.store.read().state.get("slash") or {}).get(gid) == want:
+            return
+        try:
+            await asyncio.to_thread(slash.register, self.client, self.app_id, gid)
+        except rest.DiscordError as e:
+            log.info("could not register /roche in %s: %s", gid, e)
+            return
+
+        def done():
+            with self.store.transaction() as tx:
+                tx.state.setdefault("slash", {})[gid] = want
+        await asyncio.to_thread(done)
+        log.info("registered /roche in %s", gid)
+
+    async def _interaction(self, d: dict) -> None:
+        sub, opts, user = slash.parse(d)
+        if sub is None:
+            return
+        gid = str(d.get("guild_id") or "") or None
+        try:
+            if self.cfg["guild_ids"] and gid not in self.cfg["guild_ids"]:
+                await asyncio.to_thread(slash.say_privately, self.client, d,
+                                        "このサーバーでは使えません。")
+            elif sub == "status":
+                text = await asyncio.to_thread(slash.status_text, self.cfg, self.store.read())
+                await asyncio.to_thread(slash.say_privately, self.client, d, text)
+            elif sub == "reminders":
+                text = slash.reminders_text(self.store.read().state, str(user.get("id")))
+                await asyncio.to_thread(slash.say_privately, self.client, d, text)
+            elif sub == "talk":
+                await asyncio.to_thread(slash.defer, self.client, d)
+                await asyncio.to_thread(self._queue_slash, d, opts, user, gid)
+        except rest.DiscordError as e:
+            log.info("could not answer /roche %s: %s", sub, e)
+
+    def _queue_slash(self, d: dict, opts: dict, user: dict, gid: str | None) -> None:
+        cid = str(d.get("channel_id"))
+        name, _, _ = self._where(cid, gid, user)
+        now = time.time()
+        msg = {"id": d["id"], "channel_id": cid, "author": user,
+               "content": str(opts.get("message") or "")}
+        item = triggers.build_item(msg, self.cfg, "slash", channel_name=name,
+                                   guild_id=gid, now=now, history=list(self.recent.get(cid) or []))
+        item["interaction_token"] = d["token"]
+        item["application_id"] = self.app_id or str(d.get("application_id"))
+        with self.store.transaction() as tx:
+            tx.enqueue(item)
+            tx.remember_channel(cid, name, gid)
+        journal.record("queued", d["id"], kind="slash", channel=name,
+                       author=triggers._author(msg), text=journal.snippet(msg["content"]))
+        log.info("queued slash %s in %s", d["id"], cid)
 
     def _spawn(self, coro) -> None:
         async def guarded():
@@ -596,11 +688,22 @@ def run(cfg) -> int:
                 await asyncio.to_thread(write_status, alive_at=time.time())
                 await asyncio.sleep(ALIVE_EVERY)
 
+        async def remind():
+            while True:
+                await asyncio.sleep(REMINDER_CHECK)
+                try:
+                    for line in await asyncio.to_thread(reminders.fire_due, client, store):
+                        log.info("reminder %s", line)
+                except Exception:  # noqa: BLE001 - keep looking
+                    log.exception("reminders failed")
+
         marker = asyncio.ensure_future(alive())
+        reminder_task = asyncio.ensure_future(remind())
         try:
             return await gw.run_forever()
         finally:
             marker.cancel()
+            reminder_task.cancel()
 
     details = [f"pid {os.getpid()}", reason]
     up = vm_uptime()

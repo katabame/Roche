@@ -20,6 +20,11 @@ Setup and operations:
   poll [--init]                      one REST pass (rest mode)
   hook-tick [--dry]                  what the Muse hook runs
   doctor                             check everything, with fixes
+  remind <id> <when> [text|-]        a reminder for a trigger's author
+  reminders [--user ID] [--cancel ID]
+  edit <message_id> [text|-] / delete <message_id>   Roche's own messages
+  report [--send]                    the daily report
+  slash install|remove               /roche in the servers
   trace [N]                          what became of the last N triggers
   update [--check] [--apply]         look for / apply a new Roche
   presence [TEXT | --playing/--listening/--watching TITLE] [--status S] [--for 2h]
@@ -54,8 +59,9 @@ EDITABLE_FLAGS = (1 << 13) | (1 << 15) | MESSAGE_CONTENT_LIMITED
 # View Channel, Send Messages, Send in Threads, Embed Links,
 # Read Message History, Add Reactions.
 ATTACH_FILES = 1 << 15
+SEND_POLLS = 1 << 49
 INVITE_PERMISSIONS = ((1 << 10) | (1 << 11) | (1 << 38) | (1 << 14) | ATTACH_FILES
-                      | (1 << 16) | (1 << 6))
+                      | (1 << 16) | (1 << 6) | SEND_POLLS)
 # Discord's upload limit for a bot in a server without boosts.
 MAX_FILE_BYTES = 10 * 1024 * 1024
 MAX_FILES = 10
@@ -197,8 +203,9 @@ def cmd_typing(cfg, args):
 
 
 def _send_parts(cfg, client, channel_id, text, *, reply_to=None, nonce_base=None,
-                files=None):
-    """Send ``text`` (split as needed); ``files`` go with the first message."""
+                files=None, poll=None):
+    """Send ``text`` (split as needed); ``files`` and ``poll`` go with the
+    first message."""
     why = rest.scrub_secrets(text, getattr(client.auth, "token", None))
     if why:
         raise Usage(f"refused to send: {why}")
@@ -212,6 +219,8 @@ def _send_parts(cfg, client, channel_id, text, *, reply_to=None, nonce_base=None
         if i == 0 and reply_to:
             body["message_reference"] = {"message_id": reply_to, "channel_id": channel_id,
                                          "fail_if_not_exists": False}
+        if i == 0 and poll:
+            body["poll"] = poll
         try:
             msg = client.post(f"/channels/{channel_id}/messages", body,
                               files=files if i == 0 else None)
@@ -220,7 +229,62 @@ def _send_parts(cfg, client, channel_id, text, *, reply_to=None, nonce_base=None
             e.hint = _hint(e)
             raise
         sent.append(str(msg["id"]))
+    with Store().transaction() as tx:
+        tx.remember_sent(channel_id, sent)
     return sent
+
+
+def _send_slash(cfg, client, item, text, *, files=None, poll=None) -> list[str]:
+    """Answer a /roche talk through its interaction (the "thinking..."
+    message becomes the answer), or, once the interaction has expired,
+    as a normal message that mentions the person."""
+    from roche import slash
+
+    if not slash.usable(item):
+        uid = (item.get("author") or {}).get("id")
+        return _send_parts(cfg, client, item["channel_id"],
+                           (f"<@{uid}> " if uid else "") + text, files=files, poll=poll)
+    why = rest.scrub_secrets(text, getattr(client.auth, "token", None))
+    if why:
+        raise Usage(f"refused to send: {why}")
+    parts = split_message(text, cfg["max_reply_parts"]) if text else []
+    first = parts[0] if parts else (poll["question"]["text"] if poll else "")
+    sent = []
+    msg = slash.edit_original(client, item, {"content": first,
+                                             "allowed_mentions": dict(ALLOWED_MENTIONS)},
+                              files=files or None)
+    sent.append(str(msg["id"]))
+    for part in parts[1:]:
+        sent.append(str(slash.followup(client, item, {
+            "content": part, "allowed_mentions": dict(ALLOWED_MENTIONS)})["id"]))
+    if poll:
+        sent.append(str(slash.followup(client, item, {"poll": poll})["id"]))
+    with Store().transaction() as tx:
+        tx.remember_sent(item["channel_id"], sent)
+    return sent
+
+
+NO_MESSAGE_KINDS = ("slash", "initiative")  # no Discord message to react or refer to
+
+
+def _poll_request(args) -> dict | None:
+    q = getattr(args, "poll", None)
+    if q is None:
+        return None
+    options = [o.strip() for o in args.option or [] if o.strip()]
+    if not 2 <= len(options) <= 10:
+        raise Usage("a poll needs 2 to 10 --option")
+    if not q.strip() or len(q) > 300:
+        raise Usage("the poll question must be 1 to 300 characters")
+    long_ = [o for o in options if len(o) > 55]
+    if long_:
+        raise Usage(f"poll options are at most 55 characters: {long_[0]!r}")
+    if not 1 <= args.poll_hours <= 768:
+        raise Usage("--poll-hours must be from 1 to 768")
+    return {"question": {"text": q.strip()},
+            "answers": [{"poll_media": {"text": o}} for o in options],
+            "duration": args.poll_hours, "allow_multiselect": bool(args.poll_multi),
+            "layout_type": 1}
 
 
 def cmd_reply(cfg, args):
@@ -228,17 +292,26 @@ def cmd_reply(cfg, args):
     item = queued(store, args.message_id)
     client = client_for(cfg)
     mood = _mood_request(cfg, args)
+    poll = _poll_request(args)
+    remind = _remind_request(cfg, args)
     emojis = args.react or []
     if emojis:
         _policy_allows_reactions(cfg)
+        if item["kind"] in NO_MESSAGE_KINDS:
+            raise Usage(f"a {item['kind']} item has no message to react to; "
+                        "put the emoji in the text instead")
         if len(emojis) > reactions.MAX_PER_REPLY:
             raise Usage(f"at most {reactions.MAX_PER_REPLY} reactions per reply")
     files = load_files(args.file, getattr(client.auth, "token", None))
-    text = read_text(args.text, optional=bool(files))
+    text = read_text(args.text, optional=bool(files) or bool(poll))
     try:
-        sent = _send_parts(cfg, client, item["channel_id"], text,
-                           reply_to=item["message_id"], nonce_base=item["message_id"],
-                           files=files)
+        if item["kind"] == "slash":
+            sent = _send_slash(cfg, client, item, text, files=files, poll=poll)
+        else:
+            sent = _send_parts(
+                cfg, client, item["channel_id"], text,
+                reply_to=None if item["kind"] == "initiative" else item["message_id"],
+                nonce_base=item["message_id"], files=files, poll=poll)
     except rest.DiscordError as e:
         if getattr(e, "sent", None):
             with store.transaction() as tx:
@@ -264,9 +337,20 @@ def cmd_reply(cfg, args):
             reacted.append(e)
         except rest.DiscordError as err:
             refused.append(f"{e}: HTTP {err.status}")
-    reactions.unacknowledge(cfg, client, item)
+    if item["kind"] not in NO_MESSAGE_KINDS:
+        reactions.unacknowledge(cfg, client, item)
     res = {"status": "sent", "channel_id": item["channel_id"], "message_ids": sent,
            "files": [f[0] for f in files]}
+    if poll:
+        res["poll"] = poll["question"]["text"]
+    if remind:
+        from roche import reminders
+
+        try:
+            rem = reminders.add(store, cfg, item, *remind)
+            res["reminder"] = {"id": rem["id"], "at": _local(cfg, rem["at"])}
+        except reminders.ReminderError as e:
+            res["reminder_refused"] = str(e)
     if emojis:
         res["reactions"] = reacted
         if refused:
@@ -286,6 +370,8 @@ def cmd_react(cfg, args):
     _policy_allows_reactions(cfg)
     snap = Store().read()
     item = snap.find(args.message_id)
+    if item and item["kind"] in NO_MESSAGE_KINDS:
+        raise Usage(f"a {item['kind']} item has no message to react to")
     # A trigger answered a moment ago can still get a reaction.
     channel_id = item["channel_id"] if item else snap.state.get("settled", {}).get(
         args.message_id)
@@ -302,9 +388,154 @@ def cmd_skip(cfg, args):
         item = tx.settle(args.message_id)
     if item:
         journal.record("skipped", args.message_id, reason=journal.snippet(reason))
-        reactions.unacknowledge(cfg, client_for(cfg), item)
+        if item["kind"] == "slash":
+            from roche import slash
+
+            if slash.usable(item):
+                slash.delete_original(client_for(cfg), item)
+        elif item["kind"] != "initiative":
+            reactions.unacknowledge(cfg, client_for(cfg), item)
     out({"status": "skipped" if item else "not-queued", "message_id": args.message_id,
          "reason": " ".join(args.reason or [])})
+
+
+def _local(cfg, ts: float) -> str:
+    return presence.local_now(cfg, ts).strftime("%Y-%m-%d %H:%M %Z")
+
+
+def _remind_request(cfg, args):
+    """(when, text) of `reply --remind`, checked before anything is sent."""
+    when = getattr(args, "remind", None)
+    if when is None:
+        return None
+    from roche import reminders
+
+    if not args.remind_text:
+        raise Usage("--remind needs --remind-text: the words Roche sends then")
+    try:
+        reminders.parse_when(when, cfg)
+    except reminders.ReminderError as e:
+        raise Usage(str(e)) from None
+    return when, args.remind_text
+
+
+def cmd_remind(cfg, args):
+    """A reminder for the author of a queued trigger."""
+    from roche import reminders
+
+    store = Store()
+    item = queued(store, args.message_id)
+    if item["kind"] == "initiative":
+        raise Usage("an initiative has no person to remind")
+    text = read_text(args.text)
+    try:
+        rem = reminders.add(store, cfg, item, args.when, text)
+    except reminders.ReminderError as e:
+        raise Usage(str(e)) from None
+    out({"status": "set", "id": rem["id"], "at": _local(cfg, rem["at"]),
+         "for": rem["user_name"] or rem["user_id"]})
+
+
+def cmd_reminders(cfg, args):
+    from roche import reminders
+
+    store = Store()
+    if args.cancel:
+        gone = reminders.cancel(store, args.cancel)
+        out({"status": "cancelled" if gone else "not found", "id": args.cancel})
+        return 0 if gone else 3
+    out([{"id": r["id"], "at": _local(cfg, r["at"]), "for": r.get("user_name") or r["user_id"],
+          "user_id": r["user_id"], "channel_id": r["channel_id"], "text": r["text"]}
+         for r in reminders.listing(store.read().state, args.user)])
+    return 0
+
+
+def _own_message(cfg, client, message_id: str, channel: str | None) -> str:
+    """The channel of one of Roche's own messages; refuses anyone else's."""
+    cid = channel or Store().read().state.get("sent", {}).get(message_id)
+    if not cid:
+        raise Usage(f"{message_id} is not one of Roche's recent messages "
+                    "(give --channel for an older one)")
+    msg = client.get(f"/channels/{cid}/messages/{message_id}")
+    me = cfg["bot_user_id"] or str(client.get("/users/@me")["id"])
+    if str((msg.get("author") or {}).get("id")) != me:
+        raise Usage("Roche only edits or deletes its own messages")
+    return cid
+
+
+def cmd_edit(cfg, args):
+    client = client_for(cfg)
+    cid = _own_message(cfg, client, args.message_id, args.channel)
+    text = read_text(args.text)
+    if len(text) > DISCORD_LIMIT:
+        raise Usage(f"an edited message is at most {DISCORD_LIMIT} characters")
+    why = rest.scrub_secrets(text, getattr(client.auth, "token", None))
+    if why:
+        raise Usage(f"refused to send: {why}")
+    client.request("PATCH", f"/channels/{cid}/messages/{args.message_id}",
+                   {"content": text, "allowed_mentions": dict(ALLOWED_MENTIONS)})
+    journal.record("edited", args.message_id)
+    out({"status": "edited", "message_id": args.message_id, "channel_id": cid})
+
+
+def cmd_delete(cfg, args):
+    client = client_for(cfg)
+    cid = _own_message(cfg, client, args.message_id, args.channel)
+    client.request("DELETE", f"/channels/{cid}/messages/{args.message_id}")
+    with Store().transaction() as tx:
+        tx.state.get("sent", {}).pop(args.message_id, None)
+    journal.record("deleted", args.message_id)
+    out({"status": "deleted", "message_id": args.message_id, "channel_id": cid})
+
+
+def cmd_report(cfg, args):
+    """Today's report: print it, or (--send) DM it to the owners."""
+    from roche import report
+
+    now = time.time()
+    since = now - args.hours * 3600
+    if args.since_mark:
+        since = (Store().read().state.get("report") or {}).get("since") or since
+    text = report.build(cfg, since, now)
+    if args.send:
+        told = report.send(cfg, client_for(cfg), text)
+        out({"status": "sent" if told else "not sent", "to": told})
+        return 0 if told else 1
+    print(text)
+    return 0
+
+
+def cmd_slash(cfg, args):
+    """Register (install) or remove /roche in the servers by hand."""
+    from roche import slash
+
+    client = client_for(cfg)
+    app = cfg["application_id"] or str(client.get("/applications/@me")["id"])
+    guilds = cfg["guild_ids"] or [g["id"] for g in client.get("/users/@me/guilds") or []]
+    done, failed = [], {}
+    for gid in guilds:
+        try:
+            (slash.register if args.action == "install" else slash.unregister)(client, app, gid)
+            done.append(gid)
+        except rest.DiscordError as e:
+            failed[gid] = f"HTTP {e.status}"
+    with Store().transaction() as tx:
+        rec = tx.state.setdefault("slash", {})
+        for gid in done:
+            if args.action == "install":
+                rec[gid] = f"{slash.command_hash()}:{app}"
+            else:
+                rec.pop(gid, None)
+    res = {"status": args.action + "ed" if args.action == "install" else "removed",
+           "guilds": done}
+    if failed:
+        res["failed"] = failed
+        res["hint"] = ("the bot needs the applications.commands scope: invite it again "
+                       "with the link from `roche connect`")
+    if args.action == "remove" and cfg["slash_commands"]:
+        res["note"] = "run `roche config set slash_commands false`, or the daemon adds it back"
+    out(res)
+    return 0 if not failed else 1
 
 
 # -- raw access ----------------------------------------------------------------
@@ -329,9 +560,10 @@ def cmd_messages(cfg, args):
 def cmd_post(cfg, args):
     client = client_for(cfg)
     files = load_files(args.file, getattr(client.auth, "token", None))
+    poll = _poll_request(args)
     sent = _send_parts(cfg, client, args.channel_id,
-                       read_text(args.text, optional=bool(files)),
-                       reply_to=args.reply_to, files=files)
+                       read_text(args.text, optional=bool(files) or bool(poll)),
+                       reply_to=args.reply_to, files=files, poll=poll)
     out({"status": "sent", "message_ids": sent})
 
 
@@ -431,7 +663,8 @@ def cmd_connect(cfg, args):
         raw["persona_file"] = args.persona
     config.save(raw)
     invite = ("https://discord.com/oauth2/authorize?client_id="
-              f"{raw['application_id']}&scope=bot&permissions={INVITE_PERMISSIONS}")
+              f"{raw['application_id']}&scope=bot+applications.commands"
+              f"&permissions={INVITE_PERMISSIONS}")
     out({"bot": {"id": me["id"], "username": me.get("username")},
          "owner_ids": raw["owner_ids"], "message_content_intent": intent_ok,
          "token_saved": new_token is not None, "mode": raw.get("mode", "gateway")})
@@ -480,7 +713,10 @@ def cmd_config(cfg, args):
 
 LIVE_KEYS = ("presence", "presence_schedule", "timezone", "presence_mood",
              "presence_always", "presence_pool", "presence_pool_minutes",
-             "presence_mood_minutes", "presence_mood_gap_minutes", "reactions")
+             "presence_mood_minutes", "presence_mood_gap_minutes", "reactions",
+             # read by the hook or the CLI each time
+             "merge_messages", "merge_hold_seconds", "reminders_max_per_user",
+             "reminders_max_days", "initiative", "daily_report")
 
 
 ACTIVITY_FLAGS = ("playing", "listening", "watching", "competing")
@@ -884,6 +1120,13 @@ def cmd_doctor(cfg, args):
     return doctor.run(cfg)
 
 
+def _poll_args(sp) -> None:
+    sp.add_argument("--poll", metavar="QUESTION", help="add a poll to the message")
+    sp.add_argument("--option", action="append", metavar="TEXT", help="a poll answer (2-10)")
+    sp.add_argument("--poll-hours", type=int, default=24)
+    sp.add_argument("--poll-multi", action="store_true", help="allow several answers")
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="roche", description="Muse <-> Discord connector")
     p.add_argument("--version", action="version", version=__version__)
@@ -914,9 +1157,33 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument(f"--{t}", metavar="TITLE",
                         help=f"also show \"{t.capitalize()} TITLE\" (a temporary mood)")
     sp.add_argument("--presence-status", choices=presence.STATUSES)
+    _poll_args(sp)
+    sp.add_argument("--remind", metavar="WHEN",
+                    help="also set a reminder for the person (30m, 21:00, tomorrow 07:30)")
+    sp.add_argument("--remind-text", metavar="TEXT", help="what Roche sends then")
     sp = add("react", cmd_react, "react to a trigger")
     sp.add_argument("message_id")
     sp.add_argument("emoji")
+    sp = add("remind", cmd_remind, "set a reminder for a trigger's author")
+    sp.add_argument("message_id")
+    sp.add_argument("when", help="30m, 2h, 1d, 21:00, \"tomorrow 07:30\", \"2026-12-24 18:00\"")
+    sp.add_argument("text", nargs="*", help="what Roche sends then (or - for stdin)")
+    sp = add("reminders", cmd_reminders, "list (or cancel) reminders")
+    sp.add_argument("--user", help="only this user's")
+    sp.add_argument("--cancel", metavar="ID")
+    sp = add("edit", cmd_edit, "change one of Roche's own messages")
+    sp.add_argument("message_id")
+    sp.add_argument("text", nargs="*")
+    sp.add_argument("--channel")
+    sp = add("delete", cmd_delete, "delete one of Roche's own messages")
+    sp.add_argument("message_id")
+    sp.add_argument("--channel")
+    sp = add("report", cmd_report, "the daily report (print, or --send to the owners)")
+    sp.add_argument("--send", action="store_true")
+    sp.add_argument("--hours", type=float, default=24)
+    sp.add_argument("--since-mark", action="store_true", help=argparse.SUPPRESS)
+    sp = add("slash", cmd_slash, "register or remove /roche in the servers")
+    sp.add_argument("action", choices=["install", "remove"])
     sp = add("update", cmd_update, "look for, or apply, a new Roche")
     sp.add_argument("--check", action="store_true", help="look on the upstream branch now")
     sp.add_argument("--notify", action="store_true", help="with --check: DM the owners")
@@ -952,6 +1219,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--file", action="append", metavar="PATH",
                     help="attach an image, video, audio or PDF file (repeatable)")
     sp.add_argument("--reply-to")
+    _poll_args(sp)
     sp = add("dm", cmd_dm, "DM a user")
     sp.add_argument("user_id")
     sp.add_argument("text", nargs="*")

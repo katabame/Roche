@@ -62,5 +62,22 @@
       "activity": "窓の外の雲"
     }
   ],
-  "presence_pool_minutes": 60
+  "presence_pool_minutes": 60,
+  "merge_messages": true,
+  "merge_hold_seconds": 15,
+  "reminders_max_per_user": 20,
+  "reminders_max_days": 90,
+  "initiative": {
+    "enabled": false,
+    "channel_id": "",
+    "quiet_hours": 3,
+    "from": "09:00",
+    "to": "22:00",
+    "max_per_day": 2
+  },
+  "daily_report": {
+    "enabled": true,
+    "time": "22:00"
+  },
+  "slash_commands": true
 }

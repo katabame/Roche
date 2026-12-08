@@ -106,6 +106,26 @@ DEFAULTS: dict = {
     "ack_remove": False,
     # How freely the worker adds its own reactions: often, sometimes, never.
     "reactions": "sometimes",
+    # Several messages from one person in a row are answered once: while
+    # they are still typing (gateway mode), wait up to merge_hold_seconds.
+    "merge_messages": True,
+    "merge_hold_seconds": 15,
+    # Reminders the worker sets for people (`roche remind`).
+    "reminders_max_per_user": 20,
+    "reminders_max_days": 90,
+    # Roche speaks first in a quiet channel (off unless enabled).
+    "initiative": {
+        "enabled": False,
+        "channel_id": "",        # "" = the first trigger channel
+        "quiet_hours": 3,        # the channel has been silent this long
+        "from": "09:00",         # only between these local times
+        "to": "22:00",
+        "max_per_day": 2,
+    },
+    # A summary of the day for the owners, by DM.
+    "daily_report": {"enabled": True, "time": "22:00"},
+    # /roche slash commands in the servers (registered by the daemon).
+    "slash_commands": True,
 }
 
 MODES = ("gateway", "rest")
@@ -212,7 +232,8 @@ def validate(cfg: dict) -> list[str]:
         errors.append("ack_reaction must be an emoji (or empty)")
     if cfg.get("reactions") not in ("often", "sometimes", "never"):
         errors.append("reactions must be one of often, sometimes, never")
-    for key in ("typing", "autostart", "ack_remove", "update_check", "presence_always"):
+    for key in ("typing", "autostart", "ack_remove", "update_check", "presence_always",
+                "merge_messages", "slash_commands"):
         if not isinstance(cfg.get(key), bool):
             errors.append(f"{key} must be true or false")
     from roche import presence
@@ -232,7 +253,30 @@ def validate(cfg: dict) -> list[str]:
         errors.append("presence_mood must be one of often, sometimes, never")
     if cfg.get("update_notify") not in ("both", "dm", "muse", "off"):
         errors.append("update_notify must be one of both, dm, muse, off")
-    for key, low, high in (("presence_pool_minutes", 5, 1440),
+    ini = cfg.get("initiative")
+    if not isinstance(ini, dict):
+        errors.append("initiative must be an object")
+    else:
+        if not isinstance(ini.get("enabled"), bool):
+            errors.append("initiative.enabled must be true or false")
+        cid = ini.get("channel_id")
+        if not isinstance(cid, str) or (cid and not SNOWFLAKE.match(cid)):
+            errors.append("initiative.channel_id must be a Discord id as a string, or \"\"")
+        for k in ("from", "to"):
+            if not presence.CLOCK.match(str(ini.get(k, ""))):
+                errors.append(f"initiative.{k} must be a time like 09:00")
+        for k, lo, hi in (("quiet_hours", 1, 168), ("max_per_day", 0, 24)):
+            v = ini.get(k)
+            if not isinstance(v, int) or isinstance(v, bool) or not lo <= v <= hi:
+                errors.append(f"initiative.{k} must be an integer from {lo} to {hi}")
+    rep = cfg.get("daily_report")
+    if not isinstance(rep, dict) or not isinstance(rep.get("enabled"), bool) \
+            or not presence.CLOCK.match(str(rep.get("time", ""))):
+        errors.append('daily_report must be {"enabled": true/false, "time": "22:00"}')
+    for key, low, high in (("merge_hold_seconds", 0, 60),
+                           ("reminders_max_per_user", 1, 200),
+                           ("reminders_max_days", 1, 366),
+                           ("presence_pool_minutes", 5, 1440),
                            ("update_check_minutes", 10, 10080),
                            ("presence_mood_minutes", 1, 1440),
                            ("presence_mood_gap_minutes", 0, 1440)):

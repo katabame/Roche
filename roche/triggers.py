@@ -179,6 +179,7 @@ def ingest(store, cfg, bot_id: str, msg: dict, *, channel_name: str,
         tx.mark_seen(cid, mid)
         if not tx.enqueue(item):
             return None
+        tx.remember_channel(cid, channel_name, item["guild_id"])
     journal.record("queued", msg["id"], kind=kind, channel=channel_name,
                    author=_author(msg), text=journal.snippet(msg.get("content")),
                    created_at=round(message_epoch(msg)), backfilled=backfilled,

@@ -84,6 +84,31 @@ def _update_alerts(cfg, dry: bool) -> list[str]:
     return [alert] if alert else []
 
 
+def _side_jobs(cfg, store: Store, now: float) -> None:
+    """Things the hook starts besides waking the worker; none may block it."""
+    from roche import initiative, report
+
+    try:
+        if initiative.maybe_start(cfg, store, now):
+            log.info("queued an initiative")
+    except Exception as e:  # noqa: BLE001
+        log.info("initiative skipped: %s", e)
+    try:
+        if report.due(cfg, store.read().state, now):
+            report.mark_sent(cfg, store, now)  # marked first: never twice
+            daemon.spawn_cli("report", "--send", "--since-mark")
+    except Exception as e:  # noqa: BLE001
+        log.info("daily report skipped: %s", e)
+    if cfg.mode != "gateway":  # the daemon fires them in gateway mode
+        from roche import reminders
+
+        try:
+            if any(r["at"] <= now for r in store.read().state.get("reminders") or []):
+                reminders.fire_due(rest.Client(rest.make_auth(cfg)), store, now)
+        except Exception as e:  # noqa: BLE001
+            log.info("reminders skipped: %s", e)
+
+
 def _pending_update() -> dict | None:
     from roche import updater
 
@@ -92,6 +117,15 @@ def _pending_update() -> dict | None:
     except Exception:  # noqa: BLE001
         return None
     return {"version": p["version"], "changes": p["behind"]} if p else None
+
+
+def _emojis(store: Store, items: list[dict]) -> dict:
+    from roche import emojis
+
+    try:
+        return emojis.for_items(store.read().state, items)
+    except Exception:  # noqa: BLE001
+        return {}
 
 
 def _presence_now(cfg) -> str:
@@ -196,6 +230,8 @@ def tick(*, dry: bool = False, now: float | None = None,
     else:
         alerts = _rest_alerts(cfg, store, hs, now, dry)
     alerts += _update_alerts(cfg, dry)
+    if not dry:
+        _side_jobs(cfg, store, now)
 
     while True:
         with store.transaction() as tx:
@@ -203,7 +239,7 @@ def tick(*, dry: bool = False, now: float | None = None,
                 items = [it for it in tx.queue if it.get("lease_until", 0) <= now]
             else:
                 tx.drop_stale(cfg["stale_seconds"], now)
-                items = tx.lease_open(cfg["lease_seconds"], now)
+                items = tx.lease_open(cfg["lease_seconds"], now, cfg)
         if items or alerts or time.monotonic() >= deadline:
             break
         # Nothing yet: watch the queue (cheap, lock-free reads) until
@@ -211,7 +247,7 @@ def tick(*, dry: bool = False, now: float | None = None,
         while time.monotonic() < deadline:
             time.sleep(POLL_STEP)
             now = time.time() if fixed_now is None else fixed_now
-            if store.read().has_open(now):
+            if store.read().has_open(now, cfg):
                 break
 
     with store.transaction() as tx:
@@ -242,6 +278,8 @@ def tick(*, dry: bool = False, now: float | None = None,
         "presence_now": _presence_now(cfg),
         # A new Roche waiting for a person's yes (or null).
         "update": _pending_update(),
+        # The servers' custom emoji, for replies and reactions.
+        "emojis": _emojis(store, items),
         # Everything the worker needs, so it reads no file before replying.
         "persona": _read(cfg.persona_path(), PERSONA_LIMIT),
         "persona_file": cfg.persona_path(),

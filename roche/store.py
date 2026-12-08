@@ -26,10 +26,14 @@ from roche import config, journal
 
 HANDLED_KEEP = 1000
 SETTLED_KEEP = 200
+SENT_KEEP = 300
 LATENCY_KEEP = 200
 # Fields the store keeps on an item that the worker does not need.
 INTERNAL_FIELDS = ("lease_until", "queued_at", "woken_at", "wakes", "created_at",
-                   "backfilled")
+                   "backfilled", "interaction_token", "application_id")
+# Kinds whose items from one person in one channel are answered together.
+MERGEABLE = ("mention", "reply", "channel", "dm")
+TYPING_FRESH = 10.0  # Discord repeats TYPING_START about every 8-10 s
 
 
 def _read_json(path: Path, default):
@@ -70,7 +74,9 @@ class Tx:
         item = self.find(message_id)
         if item is not None:
             self.queue.remove(item)
-        if item is not None and item.get("channel_id"):
+        # (Not for slash / initiative items: no Discord message to react to.)
+        if item is not None and item.get("channel_id") \
+                and item.get("kind") not in ("slash", "initiative"):
             # Where recent triggers were, so `roche react` still works after
             # the reply (the last SETTLED_KEEP of them).
             settled = self.state.setdefault("settled", {})
@@ -82,6 +88,21 @@ class Tx:
             handled.append(message_id)
             del handled[:-HANDLED_KEEP]
         return item
+
+    def remember_sent(self, channel_id: str, message_ids: list[str]) -> None:
+        """Roche's own recent messages: `roche edit` / `roche delete` find
+        their channel here, and the initiative sees who spoke last."""
+        sent = self.state.setdefault("sent", {})
+        for mid in message_ids:
+            sent[str(mid)] = str(channel_id)
+        for old in list(sent)[:-SENT_KEEP]:
+            del sent[old]
+
+    def remember_channel(self, channel_id: str, name: str, guild_id: str | None) -> None:
+        chans = self.state.setdefault("channels", {})
+        new = {"name": name, "guild_id": guild_id}
+        if chans.get(channel_id) != new:
+            chans[channel_id] = new
 
     # -- queue ------------------------------------------------------------
     def enqueue(self, item: dict) -> bool:
@@ -99,11 +120,55 @@ class Tx:
                            waited=round(now - it["queued_at"]))
         return stale
 
-    def lease_open(self, lease_seconds: int, now: float) -> list[dict]:
-        """Items no live worker owns, leased to the caller."""
+    # -- several messages, one answer --------------------------------------
+    def held(self, it: dict, now: float, cfg) -> bool:
+        """Wait with ``it`` while its author is still typing (a TYPING_START
+        after it was queued), for at most merge_hold_seconds."""
+        if not cfg or not cfg["merge_messages"] or it.get("kind") not in MERGEABLE:
+            return False
+        key = f"{it['channel_id']}:{(it.get('author') or {}).get('id')}"
+        t = (self.state.get("typing") or {}).get(key)
+        return bool(t and t >= it["queued_at"] - 1 and now - t < TYPING_FRESH
+                    and now - it["queued_at"] < cfg["merge_hold_seconds"])
+
+    def merge_open(self, now: float, cfg) -> list[dict]:
+        """Fold the open items of one person in one channel into the
+        newest: it gets "earlier" (the messages before, oldest first) and
+        the others are settled. Returns the items folded away."""
+        if not cfg or not cfg["merge_messages"]:
+            return []
+        groups: dict[str, list[dict]] = {}
+        for it in self.queue:
+            if (it.get("lease_until", 0) <= now and it.get("kind") in MERGEABLE
+                    and not self.held(it, now, cfg)):
+                key = f"{it['channel_id']}:{(it.get('author') or {}).get('id')}"
+                groups.setdefault(key, []).append(it)
+        folded = []
+        for items in groups.values():
+            if len(items) < 2:
+                continue
+            items.sort(key=lambda it: int(it["message_id"]))
+            target, rest = items[-1], items[:-1]
+            earlier = []
+            for it in rest:
+                earlier += it.get("earlier") or []
+                earlier.append({k: it.get(k) for k in
+                                ("message_id", "content", "attachments", "timestamp", "kind")})
+            target["earlier"] = earlier + (target.get("earlier") or [])
+            target["queued_at"] = min(it["queued_at"] for it in items)
+            for it in rest:
+                self.settle(it["message_id"])
+                journal.record("merged", it["message_id"], into=target["message_id"])
+                folded.append(it)
+        return folded
+
+    def lease_open(self, lease_seconds: int, now: float, cfg=None) -> list[dict]:
+        """Items no live worker owns (and no typing person is still
+        adding to), leased to the caller."""
+        self.merge_open(now, cfg)
         out = []
         for it in self.queue:
-            if it.get("lease_until", 0) <= now:
+            if it.get("lease_until", 0) <= now and not self.held(it, now, cfg):
                 it["lease_until"] = now + lease_seconds
                 it["wakes"] = it.get("wakes", 0) + 1
                 it.setdefault("woken_at", now)
@@ -111,8 +176,9 @@ class Tx:
                 journal.record("woken", it["message_id"], wake=it["wakes"])
         return out
 
-    def has_open(self, now: float) -> bool:
-        return any(it.get("lease_until", 0) <= now for it in self.queue)
+    def has_open(self, now: float, cfg=None) -> bool:
+        return any(it.get("lease_until", 0) <= now and not self.held(it, now, cfg)
+                   for it in self.queue)
 
     def record_latency(self, item: dict, sent_at: float) -> None:
         """Seconds from the message to the queue, the wake and the answer."""

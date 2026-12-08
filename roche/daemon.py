@@ -72,6 +72,18 @@ def start() -> int:
     return proc.pid
 
 
+def spawn_cli(*args: str) -> None:
+    """Run ``roche <args>`` detached in the background (the hook never
+    waits on the network for it)."""
+    subprocess.Popen(
+        [sys.executable, "-c",
+         "import sys; sys.path[0] = sys.argv.pop(1); "
+         "from roche.cli import main; sys.exit(main(sys.argv[1:]))",
+         str(config.PACKAGE_DIR), *args],
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        start_new_session=True, close_fds=True, env=dict(os.environ))
+
+
 def launch() -> None:
     """Start the daemon under systemd when the autostart unit is installed
     (so systemd keeps supervising it), else detached from the caller."""

@@ -141,6 +141,30 @@ hook が1時間ごとに、このリポジトリの追跡ブランチ（通常�
 
 `roche update` で状態を、`roche update --check` で今すぐの確認を行えます。
 
+## 会話を便利にする機能
+
+| 機能 | 内容 | 設定 |
+|---|---|---|
+| 連投まとめ | 同じ人が続けて送った発言は1件にまとめて、まとめて返信します。相手がまだ入力中なら最大15秒待ちます | `merge_messages`（既定 `true`）、`merge_hold_seconds`（0〜60、既定15） |
+| カスタム絵文字 | サーバーのカスタム絵文字を Muse に渡し、本文やリアクションに使えるようにします | なし |
+| 訂正・取り消し | `roche edit` / `roche delete` で Roche 自身の発言だけを直せます（間違えたとき、頼まれたとき） | なし |
+| リマインダー | 「30分後に教えて」「明日7時に起こして」に応えて、その時刻にメンションで知らせます。`/roche reminders` で自分の分を確認 | `reminders_max_per_user`（既定20）、`reminders_max_days`（既定90） |
+| 自分から話しかける | チャンネルが静かになってしばらく経つと、Roche から話題を振ります（既定は無効） | `initiative`（下記） |
+| 日報 | 毎日決まった時刻に、その日の呼びかけ数・返信までの時間・取りこぼし・停止などを持ち主に DM します | `daily_report`（既定 `{"enabled": true, "time": "22:00"}`） |
+| スラッシュコマンド | `/roche talk`（話しかける）、`/roche status`、`/roche reminders`（自分にだけ表示） | `slash_commands`（既定 `true`） |
+| 投票 | 決められないときなどに、Discord の投票付きで返信します | なし |
+
+```text
+roche config set initiative '{"enabled": true, "channel_id": "", "quiet_hours": 3, "from": "09:00", "to": "22:00", "max_per_day": 2}'
+roche config set daily_report '{"enabled": true, "time": "22:00"}'
+roche report                 # 今の時点の日報を表示（--send で持ち主に送信）
+roche reminders              # 登録中のリマインダー（--cancel <id> で取り消し）
+```
+
+`initiative.channel_id` が空なら `trigger_channel_ids` の最初のチャンネルで話しかけます。直前の発言が Roche 自身のとき、まだ答えていない呼びかけがあるとき、`from`〜`to` の時間外は話しかけません。
+
+スラッシュコマンドと投票には、Bot を招待し直す必要があります（`applications.commands` スコープと「投票の作成」権限が加わったため）。`roche connect` が表示する招待リンクを開き直してください。デーモンは各サーバーに `/roche` を自動で登録します（手動では `roche slash install` / `remove`）。
+
 ## 拾われなかった発言を調べる
 
 `roche trace [N]` で、直近 N 件のトリガー（メンション・返信・DM・専用チャンネルの発言）がそれぞれどうなったかを表示します。記録は `~/.roche/journal.jsonl`（mode 600、本文は先頭40文字まで）に残ります。
@@ -180,6 +204,7 @@ VM やデーモンが止まっていた間の発言は、再起動後にまと�
 | ワーカー | `context`、`typing`、`reply`（`--file` で画像などを添付、`--react` でリアクションも）、`react`、`skip`、`queue` |
 | セットアップ | `connect`、`wait-invite`、`config show/set`、`doctor`、`netcheck` |
 | ステータス | `presence`（表示・変更・一時的な気分・解除） |
+| 会話 | `remind`、`reminders`、`edit`、`delete`、`reply --poll`、`report`、`slash install/remove` |
 | 調査 | `trace`（直近のトリガーの行方） |
 | 更新 | `update`（状態）、`update --check`、`update --apply` |
 | 常駐管理 | `start`、`stop`、`restart`、`status`、`autostart install/remove/status`、`run-gateway`、`poll`、`hook-tick` |
@@ -219,7 +244,7 @@ VM やデーモンが止まっていた間の発言は、再起動後にまと�
 ## 開発とテスト
 
 ```bash
-cd tests && python3 -m unittest -v test_core test_gateway test_attachments test_speed test_autostart test_network test_reactions test_presence test_trace test_update test_review
+cd tests && python3 -m unittest -v test_core test_gateway test_attachments test_speed test_autostart test_network test_reactions test_presence test_trace test_update test_review test_features
 ```
 
 テストでは、偽の Discord（REST サーバーと Gateway の WebSocket サーバー、`tests/fakes.py`）に対して次の項目を確かめます。
@@ -247,7 +272,7 @@ cd tests && python3 -m unittest -v test_core test_gateway test_attachments test_
 | `skill/` | Muse 用スキル |
 | `bin/roche`、`bin/install.sh` | CLI とインストーラ |
 | `hooks/discord-wake.sh` | Muse hook（`$HATCH_HOOK_RUNTIME` の `wake` / `silent` / `log` を使う） |
-| `roche/` | 本体（`gateway.py` 常駐デーモン、`wsclient.py` WebSocket、`rest.py`、`poller.py`、`hook.py`、`store.py`、`triggers.py`、`cli.py`、`doctor.py`、`perms.py` 権限計算、`autostart.py` systemd 登録、`netenv.py` プロキシ、`reactions.py` リアクション、`presence.py` ステータス、`journal.py` トリガーの記録、`updater.py` 更新） |
+| `roche/` | 本体（`gateway.py` 常駐デーモン、`wsclient.py` WebSocket、`rest.py`、`poller.py`、`hook.py`、`store.py`、`triggers.py`、`cli.py`、`doctor.py`、`perms.py` 権限計算、`autostart.py` systemd 登録、`netenv.py` プロキシ、`reactions.py` リアクション、`presence.py` ステータス、`journal.py` トリガーの記録、`updater.py` 更新、`emojis.py` カスタム絵文字、`reminders.py` リマインダー、`initiative.py` 自分から話しかける、`report.py` 日報、`slash.py` スラッシュコマンド） |
 | `~/.roche/` | 実行時データ：`config.json`、`token`、`queue.json`、`state.json`、`daemon.json`、`daemon.log` |
 
 ## 参考

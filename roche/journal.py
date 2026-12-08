@@ -65,6 +65,8 @@ def traces(limit: int = 10) -> list[dict]:
     """The last ``limit`` triggers, each with its events in order."""
     by_id: dict[str, dict] = {}
     for row in read():
+        if row["event"].startswith(("reminder-", "report-")):
+            continue  # not triggers
         t = by_id.setdefault(row["message_id"], {"message_id": row["message_id"],
                                                   "events": []})
         for key in ("kind", "channel", "author", "text", "created_at"):
@@ -86,4 +88,5 @@ def outcome(events: list[dict]) -> str:
             "expired": "dropped: no answer in time", "queued": "waiting for a worker",
             "woken": "with a worker, not answered yet",
             "error": f"failed to take it: {events[-1].get('error', '?')}",
-            "reply-failed": f"reply failed: {events[-1].get('error', '?')}"}.get(last, last)
+            "reply-failed": f"reply failed: {events[-1].get('error', '?')}",
+            "merged": f"answered together with {events[-1].get('into', '?')}"}.get(last, last)

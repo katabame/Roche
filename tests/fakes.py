@@ -77,6 +77,10 @@ class FakeDiscord:
         self.bot_role_perms = (1 << 15) | (1 << 6)  # Attach Files, Add Reactions
         self.overwrites: dict[str, list] = {}
         self.forbid_status = None  # e.g. 403 to refuse uploads
+        self.emojis = [{"id": "900000000000000090", "name": "roche_smile"},
+                       {"id": "900000000000000091", "name": "dance", "animated": True}]
+        self.commands: dict[str, list] = {}
+        self.interaction_messages: dict[str, dict] = {}  # token -> the response
 
     # helpers
     def add(self, m: dict) -> dict:
@@ -134,11 +138,48 @@ class FakeDiscord:
                 msgs = msgs[-int(query.get("limit", 50)):]
             return 200, list(reversed(msgs))
         if m and method == "POST":
+            if m[1] not in self.messages:
+                return 404, {"message": "Unknown Channel", "code": 10003}
             if self.forbid_status:
                 return self.forbid_status, {"message": "Missing Permissions", "code": 50013}
             sent = message(m[1], BOT_ID, body["content"], bot=True)
             self.add(sent)
             return 200, sent
+        one = re.fullmatch(r"/channels/(\d+)/messages/(\d+)", path)
+        if one:
+            msgs = self.messages.get(one[1], [])
+            found = next((x for x in msgs if x["id"] == one[2]), None)
+            if not found:
+                return 404, {"message": "Unknown Message", "code": 10008}
+            if method == "GET":
+                return 200, found
+            if method == "PATCH":
+                found["content"] = body["content"]
+                return 200, found
+            if method == "DELETE":
+                msgs.remove(found)
+                return 204, None
+        if re.fullmatch(r"/interactions/\d+/[^/]+/callback", path) and method == "POST":
+            return 204, None
+        hook = re.fullmatch(r"/webhooks/(\d+)/([^/]+)(/messages/@original)?", path)
+        if hook:
+            tok = hook[2]
+            if method == "DELETE":
+                self.interaction_messages.pop(tok, None)
+                return 204, None
+            sent = message(TRIGGER_CH, BOT_ID, (body or {}).get("content", ""), bot=True)
+            if body and body.get("poll"):
+                sent["poll"] = body["poll"]
+            if hook[3]:
+                self.interaction_messages[tok] = sent
+            self.add(sent)
+            return 200, sent
+        cmds = re.fullmatch(r"/applications/(\d+)/guilds/(\d+)/commands", path)
+        if cmds and method == "PUT":
+            self.commands[cmds[2]] = body
+            return 200, body
+        if path == f"/guilds/{GUILD_ID}/emojis":
+            return 200, self.emojis
         if re.fullmatch(r"/channels/\d+/typing", path):
             return 204, None
         if re.fullmatch(r"/channels/\d+/messages/\d+/reactions/.+/@me", path):
@@ -280,6 +321,10 @@ class RocheTestCase(unittest.TestCase):
         self._no_update = mock.patch("roche.updater.start_background_check")
         self._no_update.start()
         self.addCleanup(self._no_update.stop)
+        # Nor any other detached `roche ...` (the daily report).
+        self.spawned = mock.patch("roche.daemon.spawn_cli")
+        self.spawn_cli = self.spawned.start()
+        self.addCleanup(self.spawned.stop)
         self.fake = FakeDiscord()
         self.server, base = start_rest(self.fake)
         os.environ["ROCHE_API_BASE"] = base
