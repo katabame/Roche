@@ -47,6 +47,7 @@ FATAL_CLOSE = {
 FRESH_SESSION_CLOSE = {4007, 4009}  # cannot resume; identify again
 TEXT_CHANNEL_TYPES = {0, 5, 10, 11, 12, 15}
 DEFAULT_GATEWAY = "wss://gateway.discord.gg"
+ALIVE_EVERY = 30.0  # seconds between the daemon's "still alive" marks
 RETRY_DELAYS = (5.0, 30.0, 120.0)  # seconds before taking a failed message again
 PRESENCE_CHECK = 3.0     # seconds between looks at mood / schedule / config
 PRESENCE_MIN_GAP = 15.0  # seconds between two presence updates
@@ -514,7 +515,9 @@ def start_record(prev: dict, now: float, boot: str):
         reason = "start"
     else:
         reason = "crash"  # the last daemon died without stopping
-    last_alive = prev.get("updated") or 0
+    # alive_at is written only by the daemon itself (every ALIVE_EVERY s);
+    # "updated" also moves when the hook or the CLI touch the file.
+    last_alive = prev.get("alive_at") or prev.get("updated") or 0
     offline = round(now - last_alive) if last_alive and reason != "start" else None
     starts = (prev.get("starts") or [])[-19:] + [
         {"at": round(now), "reason": reason, "offline_seconds": offline}]
@@ -573,7 +576,17 @@ def run(cfg) -> int:
 
         for sig in (signal.SIGTERM, signal.SIGINT):
             loop.add_signal_handler(sig, on_signal, sig)
-        return await gw.run_forever()
+
+        async def alive():
+            while True:
+                await asyncio.to_thread(write_status, alive_at=time.time())
+                await asyncio.sleep(ALIVE_EVERY)
+
+        marker = asyncio.ensure_future(alive())
+        try:
+            return await gw.run_forever()
+        finally:
+            marker.cancel()
 
     details = [f"pid {os.getpid()}", reason]
     up = vm_uptime()
@@ -586,6 +599,6 @@ def run(cfg) -> int:
     if code == 0:
         # Also when stopped while waiting to reconnect, outside a session:
         # the next start must not take this for a crash.
-        write_status(state="stopped")
+        write_status(state="stopped", alive_at=time.time())
     log.info("gateway daemon exiting with %d", code)
     return code

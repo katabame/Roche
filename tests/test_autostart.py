@@ -1,6 +1,7 @@
 """`roche autostart`: the systemd unit, its install flow and self-healing."""
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import shutil
@@ -162,3 +163,28 @@ class CleanStopTest(RocheTestCase):
         self.assertEqual(st["state"], "stopped")
         reason, _, _ = gateway.start_record(st, time.time(), st.get("boot"))
         self.assertEqual(reason, "start")
+
+
+class OfflineTimeTest(RocheTestCase):
+    def test_offline_counts_from_the_daemons_own_mark(self):
+        """The hook touching the status file (disabled=False) at boot must not
+        make a VM reboot look like zero seconds offline."""
+        now = time.time()
+        prev = {"state": "ready", "boot": "b1", "alive_at": now - 300, "updated": now - 1}
+        reason, offline, _ = gateway.start_record(prev, now, "b2")
+        self.assertEqual((reason, offline), ("vm-reboot", 300))
+
+    def test_daemon_writes_alive_marks(self):
+        async def fake_run_forever(self):
+            await asyncio.sleep(0.35)
+            return 0
+
+        with mock.patch.object(gateway.Gateway, "run_forever", fake_run_forever), \
+                mock.patch.object(gateway, "ALIVE_EVERY", 0.1):
+            before = time.time()
+            self.assertEqual(gateway.run(config.load()), 0)
+        st = daemon.status()
+        self.assertGreaterEqual(st["alive_at"], before + 0.3)
+        # a later touch by the CLI leaves alive_at alone
+        gateway.write_status(disabled=False)
+        self.assertEqual(daemon.status()["alive_at"], st["alive_at"])
