@@ -38,8 +38,10 @@ DEFAULTS: dict = {
     },
     # Never wake for other bots or webhooks (prevents reply loops).
     "ignore_bots": True,
-    # The persona file the worker reads before every reply.
+    # The persona file the worker reads before every reply, and how often
+    # (days) the worker writes it anew from who it is now (0 = never).
     "persona_file": "",
+    "persona_refresh_days": 1,
     # rest mode: seconds between polls (the hook may tick more often).
     "rest_poll_interval": 30,
     # A woken worker owns its items this long before they are handed out again.
@@ -281,6 +283,7 @@ def validate(cfg: dict) -> list[str]:
                            ("reminders_max_per_user", 1, 200),
                            ("reminders_max_days", 1, 366),
                            ("memory_recap_days", 1, 365),
+                           ("persona_refresh_days", 0, 90),
                            ("memory_notes_max", 1, 100),
                            ("presence_pool_minutes", 5, 1440),
                            ("update_check_minutes", 10, 10080),
@@ -307,6 +310,15 @@ def load(path: Path | None = None) -> Config:
     if errors:
         raise ConfigError(f"{path}: " + "; ".join(errors))
     return Config(cfg)
+
+
+def load_raw(path: Path | None = None) -> dict:
+    """config.json as written (without the defaults), {} if missing or bad."""
+    try:
+        raw = json.loads((path or config_path()).read_text(encoding="utf-8"))
+        return raw if isinstance(raw, dict) else {}
+    except (FileNotFoundError, ValueError):
+        return {}
 
 
 def save(cfg: dict, path: Path | None = None) -> None:

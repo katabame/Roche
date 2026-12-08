@@ -78,6 +78,10 @@ roche reply <message_id> --recap "<the conversation so far>" --note "<about the 
 <the reply; recap and notes come back in the next wake>
 EOF
 roche memory [--user <id> | --channel <id>]          # what Roche remembers
+roche persona set - <<'EOF'                          # a persona-refresh task: who you are now
+<10-30 lines>
+EOF
+roche persona keep | history | restore <n>
 roche memory forget --user <id> [--note <id>] | --channel <id> | --all
 roche queue
 ```
@@ -132,6 +136,7 @@ roche config set daily_report '{"enabled": true, "time": "22:00"}'   # a DM to t
 roche config set slash_commands true       # /roche talk, /roche status, /roche reminders
 roche config set memory true               # recaps of each channel and notes about people
 roche config set memory_recap_days 7       # a recap older than this is forgotten
+roche config set persona_refresh_days 1    # the worker rewrites the persona this often (0 = never)
 roche restart                              # only after mode / auth / bot_user_id / application_id (the daemon reloads the rest itself)
 ```
 

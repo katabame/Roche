@@ -274,7 +274,18 @@ def tick(*, dry: bool = False, now: float | None = None,
             hs["last_tick"] = now
             tx.state["hook"] = hs
 
-    if not items and not alerts:
+    tasks = []
+    if not items:  # only in a quiet moment: never slow a reply down
+        from roche import persona
+
+        try:
+            task = persona.refresh_task(cfg, store, now, dry=dry)
+        except Exception as e:  # noqa: BLE001
+            log.info("persona refresh skipped: %s", e)
+            task = None
+        if task:
+            tasks.append(task)
+    if not items and not alerts and not tasks:
         return None
     guide_file = config.PACKAGE_DIR / "WORKER.md"
     payload = {
@@ -283,6 +294,8 @@ def tick(*, dry: bool = False, now: float | None = None,
         "items": _with_memory(cfg, [{k: v for k, v in it.items() if k not in INTERNAL_FIELDS}
                                     for it in items]),
         "alerts": alerts,
+        # Work besides messages (a persona refresh), in quiet wakes only.
+        "tasks": tasks,
         # How freely to add reactions (often / sometimes / never).
         "reactions": cfg["reactions"],
         "ack_reaction": cfg["ack_reaction"],
@@ -301,6 +314,8 @@ def tick(*, dry: bool = False, now: float | None = None,
     }
     if items:
         title = f"Discord: {len(items)} message(s) to answer"
+    elif tasks and not alerts:
+        title = "Discord: time to refresh your persona"
     else:
         title = "Discord connector needs attention"
     return title, payload

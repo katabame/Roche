@@ -26,6 +26,7 @@ SETTINGS = [
     ("merge_hold_seconds", "連投待機：入力中の相手を待つ最長秒数（0〜60）"),
     ("memory", "会話の流れと人のメモを覚える（true / false）"),
     ("memory_recap_days", "会話の要約を覚えておく日数"),
+    ("persona_refresh_days", "ペルソナを書き直す間隔（日、0で書き直さない）"),
     ("history_size", "一緒に渡す直前の発言数（0〜50）"),
     ("typing", "返信までの「入力中…」表示（true / false）"),
     ("triggers.dm", "DM に答える相手（owners / all / off）"),
@@ -106,13 +107,7 @@ class Refused(Exception):
 
 
 def _raw() -> dict:
-    import json
-
-    try:
-        raw = json.loads(config.config_path().read_text(encoding="utf-8"))
-        return raw if isinstance(raw, dict) else {}
-    except (FileNotFoundError, ValueError):
-        return {}
+    return config.load_raw()
 
 
 def _get(cfg, dotted: str):
@@ -156,7 +151,8 @@ GROUPS = [
     ("💬 会話", ("reactions", "ack_reaction", "merge_messages", "merge_hold_seconds",
                 "history_size", "typing",
                 "triggers.dm", "triggers.channel", "trigger_channel_ids")),
-    ("🧠 記憶・リマインダー", ("memory", "memory_recap_days", "reminders_max_per_user")),
+    ("🧠 記憶・人格・リマインダー", ("memory", "memory_recap_days", "persona_refresh_days",
+                                  "reminders_max_per_user")),
     ("🗣️ 自分から話しかける", ("initiative.enabled", "initiative.channel_id",
                               "initiative.quiet_hours", "initiative.max_per_day",
                               "initiative.from", "initiative.to")),

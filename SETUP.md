@@ -127,6 +127,8 @@ roche config set trigger_channel_ids <channel_id>
 roche config set persona_file ~/.roche/persona.md
 ```
 
+このファイルは、その後ワーカーチャットが `persona_refresh_days`（既定1日）ごとに「今の自分」で書き直します。前の版は `~/.roche/persona-history/` に残ります。
+
 ## 手順 6：hook を登録する（あなた）
 
 次の hook を 1 つ登録して有効化します。

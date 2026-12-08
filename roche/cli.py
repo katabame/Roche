@@ -25,6 +25,7 @@ Setup and operations:
   edit <message_id> [text|-] / delete <message_id>   Roche's own messages
   report [--send]                    the daily report
   memory [--user ID|--channel ID] / memory forget ...   what Roche remembers
+  persona [set -|keep|history|restore N]   the persona and its refresh
   slash install|remove               /roche in the servers
   trace [N]                          what became of the last N triggers
   update [--check] [--apply]         look for / apply a new Roche
@@ -457,6 +458,39 @@ def _remember(cfg, item, req) -> dict:
     return res
 
 
+def cmd_persona(cfg, args):
+    """Show the persona, write a new one, or go back to an older one."""
+    from roche import persona
+
+    store = Store()
+    match args.action:
+        case "set":
+            try:
+                res = persona.write(cfg, store, read_text(args.text), by=args.by)
+            except persona.Refused as e:
+                raise Usage(str(e)) from None
+            out(res)
+        case "keep":
+            persona.keep(store, by=args.by)
+            out({"status": "kept"})
+        case "history":
+            out([{"n": i + 1, "file": str(f), "lines": len(f.read_text().splitlines())}
+                 for i, f in enumerate(persona.history())])
+        case "restore":
+            hist = persona.history()
+            if not args.text or not args.text[0].isdigit() or not 1 <= int(args.text[0]) <= len(hist):
+                raise Usage(f"persona restore <n>: n from `roche persona history` (1-{len(hist)})")
+            out(persona.write(cfg, store, hist[int(args.text[0]) - 1].read_text(), by="owner"))
+        case _:
+            rec = store.read().state.get("persona") or {}
+            text = persona.read(cfg)
+            out({"file": str(persona.path(cfg)), "lines": len(text.splitlines()),
+                 "refreshed": _local(cfg, rec["refreshed_at"]) if rec.get("refreshed_at") else None,
+                 "refresh_every_days": cfg["persona_refresh_days"],
+                 "versions_kept": len(persona.history()), "text": text})
+    return 0
+
+
 def cmd_memory(cfg, args):
     """What Roche remembers: show it, or forget some or all of it."""
     from roche import memory
@@ -683,11 +717,7 @@ def cmd_dm(cfg, args):
 
 # -- setup ------------------------------------------------------------------------
 def _raw_config() -> dict:
-    try:
-        raw = json.loads(config.config_path().read_text(encoding="utf-8"))
-        return raw if isinstance(raw, dict) else {}
-    except (FileNotFoundError, ValueError):
-        return {}
+    return config.load_raw()
 
 
 def cmd_connect(cfg, args):
@@ -1316,6 +1346,11 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("message_id")
     sp.add_argument("reason", nargs="*")
     _memory_args(sp)
+    sp = add("persona", cmd_persona, "show, refresh or restore the persona")
+    sp.add_argument("action", nargs="?", choices=["show", "set", "keep", "history", "restore"],
+                    default="show")
+    sp.add_argument("text", nargs="*", help="set: the new persona (or - for stdin); restore: n")
+    sp.add_argument("--by", default="worker", choices=["worker", "owner"], help=argparse.SUPPRESS)
     sp = add("memory", cmd_memory, "what Roche remembers (show, or forget)")
     sp.add_argument("action", nargs="?", choices=["show", "forget"], default="show")
     sp.add_argument("--user", metavar="ID")

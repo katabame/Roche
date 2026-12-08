@@ -64,7 +64,7 @@ def traces(limit: int = 10) -> list[dict]:
     """The last ``limit`` triggers, each with its events in order."""
     by_id: dict[str, dict] = {}
     for row in read():
-        if row["event"].startswith(("reminder-", "report-", "config-")):
+        if row["event"].startswith(("reminder-", "report-", "config-", "persona-")):
             continue  # not triggers
         t = by_id.setdefault(row["message_id"], {"message_id": row["message_id"],
                                                   "events": []})

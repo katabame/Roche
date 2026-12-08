@@ -91,6 +91,11 @@ def build_embed(cfg, since: float, now: float | None = None) -> dict:
                                    f"登録 {count.get('reminder-set', 0)}"
                                    f"・送信 {count.get('reminder-fired', 0)}"
                                    f"（残り {len(snap.get('reminders') or [])}）", inline=False))
+    if count.get("persona-updated"):
+        last = [r for r in rows if r["event"] == "persona-updated"][-1]
+        fields.append(embeds.field("🎭 ペルソナ", f"書き直しました（+{last.get('added', 0)}"
+                                                 f" / -{last.get('removed', 0)} 行）。"
+                                                 "`roche persona history` で前の版", inline=False))
     from roche import updater
 
     p = updater.pending()
