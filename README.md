@@ -152,6 +152,7 @@ hook が1時間ごとに、このリポジトリの追跡ブランチ（通常�
 | 自分から話しかける | チャンネルが静かになってしばらく経つと、Roche から話題を振ります（既定は無効） | `initiative`（下記） |
 | 日報 | 毎日決まった時刻に、その日の呼びかけ数・返信までの時間・取りこぼし・停止などを持ち主に DM します | `daily_report`（既定 `{"enabled": true, "time": "22:00"}`） |
 | スラッシュコマンド | `/roche talk`（話しかける）、`/roche status`、`/roche reminders`（自分にだけ表示） | `slash_commands`（既定 `true`） |
+| Discord から設定変更 | `/roche-config show` / `set` / `reset` / `presence` で、持ち主が Discord から設定とステータスを変えられます（下記） | なし |
 | 投票 | 決められないときなどに、Discord の投票付きで返信します | なし |
 | 会話の流れを覚える | Muse は返信のたびに、そのチャンネルの会話の要約を書き残します。次に起こされたとき、直近の発言と一緒にその要約を受け取るので、話の続きから入れます | `memory`（既定 `true`）、`memory_recap_days`（既定7日で忘れる） |
 | 人ごとのメモ | 「猫を飼っている」「〇〇と呼んでほしい」など、本人が話したことを覚えておきます。DM で聞いたことはその人との DM でしか使いません。本人が「忘れて」と言えば消します | `memory_notes_max`（1人あたり、既定20件） |
@@ -167,7 +168,14 @@ roche memory forget --user <id>     # その人のメモを消す（--channel <i
 
 `initiative.channel_id` が空なら `trigger_channel_ids` の最初のチャンネルで話しかけます。直前の発言が Roche 自身のとき、まだ答えていない呼びかけがあるとき、`from`〜`to` の時間外は話しかけません。
 
-スラッシュコマンドと投票には、Bot を招待し直す必要があります（`applications.commands` スコープと「投票の作成」権限が加わったため）。`roche connect` が表示する招待リンクを開き直してください。デーモンは各サーバーに `/roche` を自動で登録します（手動では `roche slash install` / `remove`）。
+スラッシュコマンドと投票には、Bot を招待し直す必要があります（`applications.commands` スコープと「投票の作成」権限が加わったため）。`roche connect` が表示する招待リンクを開き直してください。デーモンは各サーバーに `/roche` と `/roche-config` を自動で登録します（手動では `roche slash install` / `remove`）。
+
+### Discord から設定を変える（`/roche-config`）
+
+- 使えるのは `owner_ids` の人だけです。Discord 上でも既定ではサーバー管理者にしか表示されず、答えは本人にだけ見えます。
+- `show`：今の設定を見る。`set <設定> <値>`：変える。`reset <設定>`：既定に戻す。`presence`：ステータスを変える（`for: 2h` でその時間だけ、`clear` で一時的なものをやめる）。
+- 変えられるのは、リアクションや気分の頻度、連投まとめ、記憶、専用チャンネル、話しかけ、日報、ステータス関係、タイムゾーン、更新の知らせ先など 25 項目です。トークン、モード、持ち主、サーバーの指定は Discord からは変えられません。
+- 変更は `trace` とは別に `~/.roche/journal.jsonl` に誰が変えたか記録されます。デーモンは再起動なしで新しい設定を使います（`roche config set` での変更も同じ）。
 
 ## 拾われなかった発言を調べる
 
@@ -248,7 +256,7 @@ VM やデーモンが止まっていた間の発言は、再起動後にまと�
 ## 開発とテスト
 
 ```bash
-cd tests && python3 -m unittest -v test_core test_gateway test_attachments test_speed test_autostart test_network test_reactions test_presence test_trace test_update test_review test_features test_memory
+cd tests && python3 -m unittest -v test_core test_gateway test_attachments test_speed test_autostart test_network test_reactions test_presence test_trace test_update test_review test_features test_memory test_slash_config
 ```
 
 テストでは、偽の Discord（REST サーバーと Gateway の WebSocket サーバー、`tests/fakes.py`）に対して次の項目を確かめます。
@@ -276,7 +284,7 @@ cd tests && python3 -m unittest -v test_core test_gateway test_attachments test_
 | `skill/` | Muse 用スキル |
 | `bin/roche`、`bin/install.sh` | CLI とインストーラ |
 | `hooks/discord-wake.sh` | Muse hook（`$HATCH_HOOK_RUNTIME` の `wake` / `silent` / `log` を使う） |
-| `roche/` | 本体（`gateway.py` 常駐デーモン、`wsclient.py` WebSocket、`rest.py`、`poller.py`、`hook.py`、`store.py`、`triggers.py`、`cli.py`、`doctor.py`、`perms.py` 権限計算、`autostart.py` systemd 登録、`netenv.py` プロキシ、`reactions.py` リアクション、`presence.py` ステータス、`journal.py` トリガーの記録、`updater.py` 更新、`emojis.py` カスタム絵文字、`reminders.py` リマインダー、`initiative.py` 自分から話しかける、`report.py` 日報、`slash.py` スラッシュコマンド、`memory.py` 会話の要約と人ごとのメモ） |
+| `roche/` | 本体（`gateway.py` 常駐デーモン、`wsclient.py` WebSocket、`rest.py`、`poller.py`、`hook.py`、`store.py`、`triggers.py`、`cli.py`、`doctor.py`、`perms.py` 権限計算、`autostart.py` systemd 登録、`netenv.py` プロキシ、`reactions.py` リアクション、`presence.py` ステータス、`journal.py` トリガーの記録、`updater.py` 更新、`emojis.py` カスタム絵文字、`reminders.py` リマインダー、`initiative.py` 自分から話しかける、`report.py` 日報、`slash.py` スラッシュコマンド、`slash_config.py` Discord からの設定変更、`memory.py` 会話の要約と人ごとのメモ） |
 | `~/.roche/` | 実行時データ：`config.json`、`token`、`queue.json`、`state.json`、`memory.json`（会話の要約と人ごとのメモ）、`journal.jsonl`、`daemon.json`、`daemon.log` |
 
 ## 参考

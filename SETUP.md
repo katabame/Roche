@@ -178,7 +178,7 @@ roche doctor
 
 ## 以後の運用
 
-- 設定の変更：`CONNECTOR.md` の「Settings」を見て `roche config set ...` を実行します。gateway モードでは、そのあと `roche restart` が必要です。
+- 設定の変更：`CONNECTOR.md` の「Settings」を見て `roche config set ...` を実行します。デーモンは変更を自動で読み直します（`mode`、`auth`、`bot_user_id`、`application_id` だけは `roche restart` が必要）。持ち主は Discord の `/roche-config` からも変えられます。
 - 不具合：`roche doctor` と `README.md` のトラブルシューティングを見ます。
 - 更新：`git -C ~/workspace/custom-connectors/custom.discord-bot pull` → `bin/install.sh` → `roche restart`
 - v0.3 より前からの環境では、更新後に `roche autostart install` を1回実行します（VM の再起動後すぐにオンラインに戻るようになります）。

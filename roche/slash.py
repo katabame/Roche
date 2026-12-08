@@ -4,6 +4,7 @@
                         and the worker's answer replaces it
 /roche status           how Roche is doing (only you see it)
 /roche reminders        your reminders (only you see it)
+/roche-config ...       the owners change settings (see slash_config.py)
 
 The daemon registers the command in each server (guild commands apply at
 once), answers status / reminders itself, and queues talk as a "slash"
@@ -35,12 +36,18 @@ EPHEMERAL = 1 << 6
 TOKEN_LIFE = 14 * 60  # an interaction token works for 15 minutes
 
 
+def commands() -> list[dict]:
+    from roche import slash_config
+
+    return [COMMAND, slash_config.COMMAND]
+
+
 def command_hash() -> str:
-    return hashlib.sha256(json.dumps(COMMAND, sort_keys=True).encode()).hexdigest()[:12]
+    return hashlib.sha256(json.dumps(commands(), sort_keys=True).encode()).hexdigest()[:12]
 
 
 def register(client, app_id: str, guild_id: str) -> None:
-    client.request("PUT", f"/applications/{app_id}/guilds/{guild_id}/commands", [COMMAND])
+    client.request("PUT", f"/applications/{app_id}/guilds/{guild_id}/commands", commands())
 
 
 def unregister(client, app_id: str, guild_id: str) -> None:
@@ -48,14 +55,20 @@ def unregister(client, app_id: str, guild_id: str) -> None:
 
 
 def parse(d: dict) -> tuple[str | None, dict, dict]:
-    """(subcommand, its options, the user) of an INTERACTION_CREATE."""
+    """(subcommand, its options, the user) of an INTERACTION_CREATE; the
+    subcommands of /roche-config come as "config:<name>"."""
     data = d.get("data") or {}
     user = (d.get("member") or {}).get("user") or d.get("user") or {}
-    if d.get("type") != 2 or data.get("name") != COMMAND["name"]:
+    if d.get("type") != 2:
         return None, {}, user
     sub = (data.get("options") or [{}])[0]
     opts = {o["name"]: o.get("value") for o in sub.get("options") or []}
-    return sub.get("name"), opts, user
+    match data.get("name"):
+        case "roche":
+            return sub.get("name"), opts, user
+        case "roche-config":
+            return f"config:{sub.get('name')}", opts, user
+    return None, {}, user
 
 
 def respond(client, d: dict, body: dict) -> None:

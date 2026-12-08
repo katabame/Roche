@@ -806,19 +806,13 @@ def cmd_config(cfg, args):
         raise Usage("config set KEY VALUE")
     config.save(config.set_value(_raw_config(), args.key, args.value))
     out({"set": args.key, "value": config.load()[args.key.split(".")[0]]})
-    live = args.key.split(".")[0] in LIVE_KEYS
-    if cfg.mode == "gateway" and daemon.alive_pid() and not live:
+    if args.key.split(".")[0] in RESTART_KEYS and cfg.mode == "gateway" and daemon.alive_pid():
         print("NOTE: run `roche restart` so the daemon uses the new settings")
     return 0
 
 
-LIVE_KEYS = ("presence", "presence_schedule", "timezone", "presence_mood",
-             "presence_always", "presence_pool", "presence_pool_minutes",
-             "presence_mood_minutes", "presence_mood_gap_minutes", "reactions",
-             # read by the hook or the CLI each time
-             "merge_messages", "merge_hold_seconds", "reminders_max_per_user",
-             "reminders_max_days", "initiative", "daily_report",
-             "memory", "memory_recap_days", "memory_notes_max")
+# The daemon reloads config.json by itself; only these need a restart.
+RESTART_KEYS = ("mode", "auth", "bot_user_id", "application_id")
 
 
 ACTIVITY_FLAGS = ("playing", "listening", "watching", "competing")

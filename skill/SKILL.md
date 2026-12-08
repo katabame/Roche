@@ -18,7 +18,7 @@
 
 - Check with `roche doctor` and `roche status`; fix with the Troubleshooting table in `README.md`.
 
-- Change settings with `roche config set`, then `roche restart` in gateway mode.
+- Change settings with `roche config set`; the daemon picks them up by itself (only `mode`, `auth`, `bot_user_id` and `application_id` need `roche restart`).
 
 ## Available connectors
 

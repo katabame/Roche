@@ -132,7 +132,7 @@ roche config set daily_report '{"enabled": true, "time": "22:00"}'   # a DM to t
 roche config set slash_commands true       # /roche talk, /roche status, /roche reminders
 roche config set memory true               # recaps of each channel and notes about people
 roche config set memory_recap_days 7       # a recap older than this is forgotten
-roche restart                              # gateway mode: apply the change
+roche restart                              # only after mode / auth / bot_user_id / application_id (the daemon reloads the rest itself)
 ```
 
 - Find a channel's id with `roche guilds` and `roche channels <guild_id>`. Never ask the owner for ids, Developer Mode or JSON.

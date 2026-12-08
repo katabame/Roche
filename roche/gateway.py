@@ -23,7 +23,7 @@ import signal
 import time
 
 from roche import (config, emojis, journal, netenv, presence, reactions, reminders, rest,
-                   slash, triggers)
+                   slash, slash_config, triggers)
 from roche.daemon import boot_id, status as daemon_status, vm_uptime
 from roche.store import Store
 from roche.wsclient import ConnectionClosed, HandshakeError, WebSocket
@@ -116,6 +116,10 @@ class Gateway:
         self.presence_sent: dict | None = None
         self._retries: dict[str, int] = {}
         self._tasks: set[asyncio.Task] = set()  # side tasks, kept from the GC
+        try:
+            self._config_mtime = config.config_path().stat().st_mtime
+        except OSError:
+            self._config_mtime = None
         self.app_id = cfg["application_id"] or None
 
     # -- lifecycle --------------------------------------------------------
@@ -312,7 +316,25 @@ class Gateway:
             case 0:  # dispatch
                 await self._dispatch(msg.get("t"), msg.get("d") or {})
 
+    def _reload_config(self) -> None:
+        """Pick up a changed config.json (from `roche config set` or
+        /roche-config) without a restart; a broken one is ignored."""
+        try:
+            mtime = config.config_path().stat().st_mtime
+        except OSError:
+            return
+        if mtime == self._config_mtime:
+            return
+        self._config_mtime = mtime
+        try:
+            self.cfg = config.load()
+        except config.ConfigError as e:
+            log.warning("config.json not reloaded: %s", e)
+            return
+        log.info("settings reloaded")
+
     async def _dispatch(self, event: str, d: dict) -> None:
+        self._reload_config()
         match event:
             case "READY":
                 self.session_id = d["session_id"]
@@ -408,6 +430,11 @@ class Gateway:
             elif sub == "talk":
                 await asyncio.to_thread(slash.defer, self.client, d)
                 await asyncio.to_thread(self._queue_slash, d, opts, user, gid)
+            elif sub.startswith("config:"):
+                text = await asyncio.to_thread(slash_config.handle, self.cfg,
+                                               sub.removeprefix("config:"), opts, user)
+                await asyncio.to_thread(slash.say_privately, self.client, d, text)
+                self._reload_config()
         except rest.DiscordError as e:
             log.info("could not answer /roche %s: %s", sub, e)
 
