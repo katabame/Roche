@@ -83,12 +83,21 @@ def spawn_cli(*args: str) -> None:
         start_new_session=True, close_fds=True, env=dict(os.environ))
 
 
-def launch() -> None:
+def note_launch(by: str) -> None:
+    """Say who is starting the daemon; the new daemon puts it in its start
+    record (systemd cannot tell it whether the hook or a person asked)."""
+    from roche.gateway import write_status
+
+    write_status(launch_request={"by": by, "at": time.time()})
+
+
+def launch(by: str = "cli") -> None:
     """Start the daemon under systemd when the autostart unit is installed
     (so systemd keeps supervising it), else detached from the caller."""
     from roche import autostart
     from roche.gateway import write_status
 
+    note_launch(by)
     if autostart.unit_path().exists():
         write_status(disabled=False)
         try:

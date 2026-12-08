@@ -187,3 +187,73 @@ class OfflineTimeTest(RocheTestCase):
         # a later touch by the CLI leaves alive_at alone
         gateway.write_status(disabled=False)
         self.assertEqual(daemon.status()["alive_at"], st["alive_at"])
+
+
+class StartExplainedTest(RocheTestCase):
+    """The 2026-12-08 case: the old VM's daemon stopped at 23:23:02, the new
+    VM (up since 23:08) came into use at 23:33:13, Roche started at 23:33:15."""
+
+    def test_offline_split_at_the_hooks_first_run(self):
+        t0 = 1_800_000_000.0
+        prev = {"state": "stopped", "boot": "old", "alive_at": t0,
+                "launch_request": {"by": "hook (autostart unit repaired)", "at": t0 + 611}}
+        hook_seen = {"boot": "new", "at": t0 + 611, "vm_uptime": 1489}
+        why = gateway.explain_start(prev, t0 + 613, "new", hook_seen, 1490, True)
+        self.assertEqual(why, {"launched_by": "systemd, asked by hook (autostart unit repaired)",
+                               "vm_uptime": 1490, "hook_first_ran_after_boot": 1489,
+                               "offline_before_hook": 611, "offline_after_hook": 2})
+
+    def test_who_started_it(self):
+        now = time.time()
+        self.assertEqual(gateway.explain_start({}, now, "b", None, 30, True)["launched_by"],
+                         "systemd (at boot)")
+        old = {"launch_request": {"by": "cli", "at": now - 600}}  # too old to count
+        self.assertEqual(gateway.explain_start(old, now, "b", None, 30, False)["launched_by"],
+                         "by hand (roche run-gateway)")
+        fresh = {"launch_request": {"by": "hook", "at": now - 1}}
+        self.assertEqual(gateway.explain_start(fresh, now, "b", None, 30, False)["launched_by"],
+                         "hook")
+
+    def test_hook_notes_its_first_run_before_starting_the_daemon(self):
+        seen_at_launch = {}
+
+        def launch(by):
+            seen_at_launch.update((Store().read().state.get("hook") or {}).get("boot_seen") or {})
+            seen_at_launch["by"] = by
+
+        with mock.patch.object(daemon, "boot_id", return_value="new"), \
+                mock.patch.object(daemon, "vm_uptime", return_value=1489.4), \
+                mock.patch.object(daemon, "alive_pid", return_value=None), \
+                mock.patch.object(daemon, "launch", side_effect=launch):
+            hook.tick(wait=0)
+            first = Store().read().state["hook"]["boot_seen"]
+            hook.tick(wait=0, now=time.time() + 60)  # later runs keep the first
+        self.assertEqual((seen_at_launch["boot"], seen_at_launch["vm_uptime"],
+                          seen_at_launch["by"]), ("new", 1489, "hook"))
+        self.assertEqual(Store().read().state["hook"]["boot_seen"], first)
+
+    def test_daemon_records_it_and_status_shows_the_split(self):
+        now = time.time()
+        gateway.write_status(state="ready", boot="old", alive_at=now - 613,
+                             launch_request={"by": "hook", "at": now - 1})
+        with Store().transaction() as tx:
+            tx.state["hook"] = {"boot_seen": {"boot": "new", "at": now - 2, "vm_uptime": 1489}}
+
+        async def fake_run_forever(self):
+            return 0
+
+        with mock.patch.object(gateway, "boot_id", return_value="new"), \
+                mock.patch.object(gateway, "vm_uptime", return_value=1490.0), \
+                mock.patch.object(gateway.Gateway, "run_forever", fake_run_forever):
+            gateway.run(config.load())
+        st = daemon.status()
+        self.assertNotIn("launch_request", {k for k, v in st.items() if v})
+        rc, out, _ = run_cli("status")
+        row = json.loads(out)["daemon"]["recent_starts"][-1]
+        self.assertEqual(row["reason"], "vm-reboot")
+        self.assertIn("切り替え", row["reason_text"])
+        self.assertEqual(row["launched_by"], "hook")
+        self.assertEqual((row["offline_before_hook"], row["offline_after_hook"]), (611, 2))
+        self.assertIn("Muse が VM を使い始めるまで 611 秒", row["offline_split"])
+        log = (config.home() / "daemon.log").read_text()
+        self.assertIn("611 s until the hook ran on this VM, 2 s for Roche to start", log)

@@ -665,6 +665,35 @@ def start_record(prev: dict, now: float, boot: str):
     return reason, offline, starts
 
 
+REASON_TEXT = {
+    "vm-reboot": "VM の再起動、または Muse による別の VM への切り替え",
+    "crash": "前のデーモンが止まらずに終わっていた（異常終了）",
+    "start": "通常の起動（roche start / restart、hook など）",
+}
+LAUNCH_REQUEST_FRESH = 120  # seconds a "who asked" note stays meaningful
+
+
+def explain_start(prev: dict, now: float, boot: str, hook_seen: dict | None,
+                  up: float | None, by_systemd: bool) -> dict:
+    """Who started this daemon, and where an offline time went: before
+    the hook first ran on this VM (Muse bringing it into use) and after
+    (Roche starting)."""
+    req = prev.get("launch_request") or {}
+    asked = req.get("by") if now - (req.get("at") or 0) < LAUNCH_REQUEST_FRESH else None
+    if by_systemd:
+        launched_by = f"systemd, asked by {asked}" if asked else "systemd (at boot)"
+    else:
+        launched_by = asked or "by hand (roche run-gateway)"
+    out = {"launched_by": launched_by, "vm_uptime": round(up) if up is not None else None}
+    if hook_seen and hook_seen.get("boot") == boot:
+        out["hook_first_ran_after_boot"] = hook_seen.get("vm_uptime")
+        last_alive = prev.get("alive_at") or prev.get("updated") or 0
+        if prev.get("boot") and prev["boot"] != boot and last_alive:
+            out["offline_before_hook"] = max(0, round(hook_seen["at"] - last_alive))
+            out["offline_after_hook"] = max(0, round(now - hook_seen["at"]))
+    return out
+
+
 def run(cfg) -> int:
     """Entry point of ``roche run-gateway`` (foreground)."""
     import fcntl
@@ -704,9 +733,14 @@ def run(cfg) -> int:
     store = Store(home)
     now = time.time()
     boot = boot_id()
-    reason, offline, starts = start_record(daemon_status(), now, boot)
+    prev = daemon_status()
+    reason, offline, starts = start_record(prev, now, boot)
+    up = vm_uptime()
+    hook_seen = ((store.read().state.get("hook") or {}).get("boot_seen"))
+    why = explain_start(prev, now, boot, hook_seen, up, autostart.launched_by_systemd())
+    starts[-1].update(why)
     write_status(state="starting", pid=os.getpid(), started=now, boot=boot,
-                 fatal=None, fatal_at=None, starts=starts)
+                 fatal=None, fatal_at=None, starts=starts, launch_request=None)
     gw = Gateway(cfg, client, store, token)
 
     async def main() -> int:
@@ -740,12 +774,16 @@ def run(cfg) -> int:
             marker.cancel()
             reminder_task.cancel()
 
-    details = [f"pid {os.getpid()}", reason]
-    up = vm_uptime()
+    details = [f"pid {os.getpid()}", reason, why["launched_by"]]
     if up is not None:
         details.append(f"VM up {up:.0f} s")
+    if why.get("hook_first_ran_after_boot") is not None:
+        details.append(f"hook first ran {why['hook_first_ran_after_boot']} s after boot")
     if offline is not None:
         details.append(f"offline ~{offline} s")
+        if "offline_before_hook" in why:
+            details.append(f"{why['offline_before_hook']} s until the hook ran on this VM, "
+                           f"{why['offline_after_hook']} s for Roche to start")
     log.info("gateway daemon starting (%s)", ", ".join(details))
     code = asyncio.run(main())
     if code == 0:

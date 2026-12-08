@@ -978,7 +978,7 @@ def _update(cfg, args, updater):
         if cfg.mode == "gateway" and (daemon.alive_pid() or cfg["autostart"]):
             old = daemon.status().get("pid")
             daemon.stop(disable=False)
-            daemon.launch()
+            daemon.launch(by="cli")
             st = daemon.wait_new(old, 30)
         from roche import __version__ as old_version
         out({"status": "updated", **res, "was": old_version,
@@ -1027,7 +1027,10 @@ def cmd_trace(cfg, args):
     if starts:
         print("daemon starts: " + ", ".join(
             f"{clock(s['at']) if isinstance(s.get('at'), int | float) else '?'} {s.get('reason', '?')}"
-            + (f" (offline ~{s['offline_seconds']} s)" if s.get("offline_seconds") else "")
+            + (f" (offline ~{s['offline_seconds']} s" + (
+                f": {s['offline_before_hook']} s until the hook ran, "
+                f"{s['offline_after_hook']} s to start" if "offline_before_hook" in s else "")
+               + ")" if s.get("offline_seconds") else "")
             for s in starts[-args.limit:]))
     return 0
 
@@ -1041,7 +1044,7 @@ def cmd_start(cfg, args):
         out({"status": "already running", "pid": pid})
         return 0
     old = daemon.status().get("pid")
-    daemon.launch()
+    daemon.launch(by="cli")
     st = daemon.wait_new(old, args.wait)
     out({"status": st.get("state"), "pid": st.get("pid"), "fatal": st.get("fatal"),
          "user": st.get("user")})
@@ -1184,7 +1187,7 @@ def cmd_status(cfg, args):
                           "vm_uptime_seconds": round(up) if up is not None else None,
                           # Why the daemon (re)started lately, and for how long
                           # the bot was offline before each start.
-                          "recent_starts": [dict(s, at=_utc(s.get("at")))
+                          "recent_starts": [_start_row(s)
                                             for s in (st.get("starts") or [])[-10:]]}
         from roche import autostart
         if cfg["autostart"] or autostart.unit_path().exists():
@@ -1193,6 +1196,20 @@ def cmd_status(cfg, args):
         last = snap.state.get("last_poll")
         info["last_poll_ago"] = round(time.time() - last) if last else None
     out(info)
+
+
+def _start_row(s: dict) -> dict:
+    """One daemon start for `roche status`, with its reason in words and
+    the offline time split at the hook's first run on a new VM."""
+    from roche.gateway import REASON_TEXT
+
+    row = dict(s, at=_utc(s.get("at")))
+    if s.get("reason") in REASON_TEXT:
+        row["reason_text"] = REASON_TEXT[s["reason"]]
+    if "offline_before_hook" in s:
+        row["offline_split"] = (f"Muse が VM を使い始めるまで {s['offline_before_hook']} 秒、"
+                                f"そこから Roche の起動まで {s['offline_after_hook']} 秒")
+    return row
 
 
 def latency_summary(rows: list[dict], last: int = 50) -> dict | None:

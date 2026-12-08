@@ -29,6 +29,21 @@ RESTART_BACKOFF = (0, 30, 60, 120, 300, 600)
 ALERT_REPEAT = 6 * 3600
 
 
+def _note_boot(store: Store, hs: dict, now: float) -> None:
+    """Remember when the hook first ran on this VM (boot), at once: the
+    daemon it may start in a moment reads it to tell how long Muse took to
+    bring the VM into use, apart from how long Roche took to start."""
+    boot = daemon.boot_id()
+    if not boot or (hs.get("boot_seen") or {}).get("boot") == boot:
+        return
+    up = daemon.vm_uptime()
+    rec = {"boot": boot, "at": now, "vm_uptime": round(up) if up is not None else None}
+    hs["boot_seen"] = rec
+    with store.transaction() as tx:
+        tx.state.setdefault("hook", {})["boot_seen"] = rec
+    log.info("first hook run on this VM, %s s after it booted", rec["vm_uptime"])
+
+
 def _gateway_alerts(hs: dict, now: float, dry: bool) -> list[str]:
     alerts = []
     restart = hs.setdefault("restart", {"next": 0, "fails": 0})
@@ -59,7 +74,7 @@ def _gateway_alerts(hs: dict, now: float, dry: bool) -> list[str]:
     fails = restart["fails"] + 1
     restart.update(fails=fails, next=now + RESTART_BACKOFF[min(fails, len(RESTART_BACKOFF) - 1)])
     try:
-        daemon.launch()
+        daemon.launch(by="hook")
     except OSError as e:
         alerts.append(f"Could not start the gateway daemon: {e}")
     if fails >= 4:
@@ -183,6 +198,7 @@ def _heal_autostart(hs: dict, boot: str, dry: bool) -> list[str]:
         if hs.get("autostart_healed") != key:
             hs["autostart_healed"] = key
             try:
+                daemon.note_launch("hook (autostart unit repaired)")
                 autostart.install()
                 log.info("installed the autostart unit again")
                 env_changed = True
@@ -193,6 +209,7 @@ def _heal_autostart(hs: dict, boot: str, dry: bool) -> list[str]:
                 return alerts
     if env_changed and path.exists() and daemon.status().get("state") != "ready":
         try:
+            daemon.note_launch("hook (network settings changed)")
             autostart.restart_service()
         except autostart.AutostartError as e:
             alerts.append(f"Could not restart roche.service: {e}")
@@ -237,6 +254,8 @@ def tick(*, dry: bool = False, now: float | None = None,
     deadline = time.monotonic() + wait
     store = Store()
     hs = store.read().state.get("hook") or {}
+    if not dry:
+        _note_boot(store, hs, now)
 
     if cfg.mode == "gateway":
         alerts = _gateway_alerts(hs, now, dry)

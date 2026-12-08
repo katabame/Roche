@@ -251,7 +251,7 @@ VM やデーモンが止まっていた間の発言は、再起動後にまと�
 | 画像を送れない（403、`hint` に Attach Files） | Bot のロールに「ファイルを添付」権限がない。Attach Files 対応前に招待したサーバーでは、サーバー設定 → ロール → Bot のロールで「ファイルを添付」をオンにするか、`roche connect` が表示する新しいリンクで招待し直す。`roche doctor` でサーバーごと・専用チャンネルごとに確認できる |
 | 何も反応しない | hook が無効になっている（`doctor` の hook 行）。`roche status` の `daemon.state`、`~/.roche/daemon.log`、`~/.roche/hook.err` を確認 |
 | 同じトリガーで何度もワーカーが起きる | ワーカーが `reply` / `skip` で項目を終えていない。ワーカーチャットが WORKER.md を読んでいるか確認 |
-| ときどきオフラインになる | 多くは Muse の VM の再起動。`roche status` の `daemon.recent_starts` で、各起動の理由（`vm-reboot`：VM の再起動、`crash`：デーモンが異常終了、`start`：手動・更新）と、その前のオフライン時間の目安（`offline_seconds`、誤差は約40秒）が分かる。VM 再起動の後は、`roche autostart install` 済みなら起動と同時に、未登録なら hook が最初に動いた時点でデーモンが起動する。停止中に届いた発言は復帰時に取り込んで返信する |
+| ときどきオフラインになる | 多くは Muse の VM の再起動や、別の VM への切り替え。`roche status` の `daemon.recent_starts` で、各起動の理由（`vm-reboot`：VM の再起動または切り替え、`crash`：デーモンが異常終了、`start`：手動・更新）、起動した主体（`launched_by`：systemd・hook・手動）、その前のオフライン時間の目安（`offline_seconds`、誤差は約40秒）が分かる。新しい VM では、オフライン時間が「Muse が VM を使い始めるまで（`offline_before_hook`）」と「Roche の起動まで（`offline_after_hook`）」に分けて表示される（`offline_split`）。前者が長いときは Muse 側の待ちで、Roche では縮められない。VM 再起動の後は、`roche autostart install` 済みなら起動と同時に、未登録なら hook が最初に動いた時点でデーモンが起動する。停止中に届いた発言は復帰時に取り込んで返信する |
 | デーモンが `reconnecting` のまま（ログに `SSL: WRONG_VERSION_NUMBER` など） | ネットワーク経路の問題。`roche netcheck` で、REST と Gateway がプロキシ経由・直結のどちらで届くかを確認する。systemd から起動したデーモンは、シェルのプロキシ設定を `~/.roche/env` 経由で受け取る（`autostart install` と hook が保存する）。デーモンは届くほうの経路を自動で選ぶ |
 | `roche stop` 後に動かない | 意図的な停止として記録されている。`roche start` で再開 |
 | 投稿が失敗したか分からない | 再送する前に `roche messages <channel_id> 5` で確認（`reply` は nonce で重複を防いでいる） |

@@ -81,7 +81,7 @@ def build_embed(cfg, since: float, now: float | None = None) -> dict:
         fields.append(embeds.field("✅ 取りこぼし", "なし", inline=False))
     if starts:
         fields.append(embeds.field("🖥️ デーモンの起動",
-                                   f"{len(starts)}回（VM 再起動 {reasons.get('vm-reboot', 0)}"
+                                   f"{len(starts)}回（VM 再起動・切り替え {reasons.get('vm-reboot', 0)}"
                                    f"・異常終了 {reasons.get('crash', 0)}"
                                    f"・その他 {reasons.get('start', 0)}）", inline=False))
     else:
