@@ -17,12 +17,13 @@ import time
 
 from roche import config, embeds, journal, presence
 
-# (setting, label shown in Discord). At most 25: Discord's limit for choices.
+# (setting, label shown in Discord's suggestions while the owner types).
 SETTINGS = [
     ("reactions", "Muse のリアクションの頻度（often / sometimes / never）"),
     ("presence_mood", "気分でステータスを変える頻度（often / sometimes / never）"),
     ("ack_reaction", "受け取りの印のリアクション（空で無し）"),
     ("merge_messages", "連投をまとめて返信（true / false）"),
+    ("merge_hold_seconds", "連投待機：入力中の相手を待つ最長秒数（0〜60）"),
     ("memory", "会話の流れと人のメモを覚える（true / false）"),
     ("memory_recap_days", "会話の要約を覚えておく日数"),
     ("history_size", "一緒に渡す直前の発言数（0〜50）"),
@@ -57,13 +58,13 @@ COMMAND = {
     "options": [
         {"type": 1, "name": "show", "description": "今の設定を見る"},
         {"type": 1, "name": "set", "description": "設定を変える", "options": [
-            {"type": 3, "name": "setting", "description": "変える設定", "required": True,
-             "choices": [{"name": label[:100], "value": key} for key, label in SETTINGS]},
+            {"type": 3, "name": "setting", "description": "変える設定（入力すると候補が出ます）",
+             "required": True, "autocomplete": True},
             {"type": 3, "name": "value", "description": "新しい値", "required": True,
              "max_length": VALUE_LIMIT}]},
         {"type": 1, "name": "reset", "description": "設定を既定に戻す", "options": [
-            {"type": 3, "name": "setting", "description": "戻す設定", "required": True,
-             "choices": [{"name": label[:100], "value": key} for key, label in SETTINGS]}]},
+            {"type": 3, "name": "setting", "description": "戻す設定（入力すると候補が出ます）",
+             "required": True, "autocomplete": True}]},
         {"type": 1, "name": "presence", "description": "ステータスを変える", "options": [
             {"type": 3, "name": "text", "description": "表示する言葉（空で消す）",
              "max_length": 128},
@@ -80,6 +81,24 @@ COMMAND = {
             {"type": 5, "name": "clear", "description": "一時的なステータスをやめて元に戻す"}]},
     ],
 }
+
+
+MAX_SUGGESTIONS = 25  # Discord shows at most 25
+
+
+def suggest(cfg, user: dict, typed: str) -> list[dict]:
+    """Settings matching what the owner has typed so far (by name or label),
+    with the current value; nothing for anyone else."""
+    if str(user.get("id") or "") not in cfg["owner_ids"]:
+        return []
+    typed = str(typed or "").strip().lower()
+    out = []
+    for key, label in SETTINGS:
+        if typed and typed not in key.lower() and typed not in label.lower():
+            continue
+        name = f"{key} = {_show(_get(cfg, key))}｜{label}"
+        out.append({"name": name[:100], "value": key})
+    return out[:MAX_SUGGESTIONS]
 
 
 class Refused(Exception):
@@ -134,7 +153,8 @@ def handle(cfg, sub: str, opts: dict, user: dict) -> dict:
 
 
 GROUPS = [
-    ("💬 会話", ("reactions", "ack_reaction", "merge_messages", "history_size", "typing",
+    ("💬 会話", ("reactions", "ack_reaction", "merge_messages", "merge_hold_seconds",
+                "history_size", "typing",
                 "triggers.dm", "triggers.channel", "trigger_channel_ids")),
     ("🧠 記憶・リマインダー", ("memory", "memory_recap_days", "reminders_max_per_user")),
     ("🗣️ 自分から話しかける", ("initiative.enabled", "initiative.channel_id",

@@ -430,6 +430,9 @@ class Gateway:
             elif sub == "talk":
                 await asyncio.to_thread(slash.defer, self.client, d)
                 await asyncio.to_thread(self._queue_slash, d, opts, user, gid)
+            elif sub == "complete:config":
+                choices = slash_config.suggest(self.cfg, user, opts.get("typed"))
+                await asyncio.to_thread(slash.suggestions, self.client, d, choices)
             elif sub.startswith("config:"):
                 text = await asyncio.to_thread(slash_config.handle, self.cfg,
                                                sub.removeprefix("config:"), opts, user)

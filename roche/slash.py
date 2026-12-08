@@ -59,16 +59,21 @@ def parse(d: dict) -> tuple[str | None, dict, dict]:
     subcommands of /roche-config come as "config:<name>"."""
     data = d.get("data") or {}
     user = (d.get("member") or {}).get("user") or d.get("user") or {}
-    if d.get("type") != 2:
-        return None, {}, user
     sub = (data.get("options") or [{}])[0]
     opts = {o["name"]: o.get("value") for o in sub.get("options") or []}
-    match data.get("name"):
-        case "roche":
+    match d.get("type"), data.get("name"):
+        case 2, "roche":
             return sub.get("name"), opts, user
-        case "roche-config":
+        case 2, "roche-config":
             return f"config:{sub.get('name')}", opts, user
+        case 4, "roche-config":  # the owner is typing a setting's name
+            focused = next((o for o in sub.get("options") or [] if o.get("focused")), {})
+            return "complete:config", {"typed": focused.get("value", "")}, user
     return None, {}, user
+
+
+def suggestions(client, d: dict, choices: list[dict]) -> None:
+    respond(client, d, {"type": 8, "data": {"choices": choices}})
 
 
 def respond(client, d: dict, body: dict) -> None:

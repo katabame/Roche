@@ -104,3 +104,41 @@ class SlashConfigTest(RocheTestCase):
         rc, out, _ = run_cli("config", "set", "reactions", "often")
         self.assertEqual(rc, 0)
         self.assertNotIn("roche restart", out)
+
+
+class AutocompleteTest(RocheTestCase):
+    def typing(self, text, user=OWNER_ID):
+        d = cfg_interaction("set", user=user)
+        d["type"] = 4
+        d["data"]["options"][0]["options"] = [
+            {"type": 3, "name": "setting", "value": text, "focused": True}]
+        return d
+
+    def suggestions(self):
+        return [r["body"] for r in self.fake.requests if r["path"].endswith("/callback")]
+
+    def test_owner_gets_matching_settings_with_values(self):
+        run_gateway([("INTERACTION_CREATE", self.typing("連投"))],
+                    lambda: self.suggestions())
+        body = self.suggestions()[0]
+        self.assertEqual(body["type"], 8)
+        values = [c["value"] for c in body["data"]["choices"]]
+        self.assertEqual(values, ["merge_messages", "merge_hold_seconds"])
+        self.assertTrue(body["data"]["choices"][1]["name"].startswith("merge_hold_seconds = 15"))
+
+    def test_all_settings_reachable_and_others_get_none(self):
+        cfg = config.load()
+        self.assertEqual(len(slash_config.suggest(cfg, {"id": OWNER_ID}, "")), 25)
+        for key in slash_config.SETTING_NAMES:  # each one can be found by its name
+            self.assertIn(key, [c["value"] for c in
+                                slash_config.suggest(cfg, {"id": OWNER_ID}, key)])
+        self.assertEqual(slash_config.suggest(cfg, {"id": OTHER_ID}, "連投"), [])
+
+    def test_merge_hold_seconds_can_be_set(self):
+        text = say(config.load(), "set", {"setting": "merge_hold_seconds", "value": "30"},
+                   {"id": OWNER_ID})
+        self.assertIn("✅", text)
+        self.assertEqual(config.load()["merge_hold_seconds"], 30)
+        self.assertIn("⚠️", say(config.load(), "set",
+                                {"setting": "merge_hold_seconds", "value": "61"},
+                                {"id": OWNER_ID}))
