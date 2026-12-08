@@ -49,7 +49,7 @@ import re
 import time
 from pathlib import Path
 
-from roche import __version__, config, daemon, journal, presence, reactions, rest, triggers
+from roche import __version__, config, daemon, embeds, journal, presence, reactions, rest, triggers
 from roche.store import Store
 
 DISCORD_LIMIT = 2000
@@ -597,12 +597,12 @@ def cmd_report(cfg, args):
     since = now - args.hours * 3600
     if args.since_mark:
         since = (Store().read().state.get("report") or {}).get("since") or since
-    text = report.build(cfg, since, now)
+    built = report.build_embed(cfg, since, now)
     if args.send:
-        told = report.send(cfg, client_for(cfg), text)
+        told = report.send(cfg, client_for(cfg), built)
         out({"status": "sent" if told else "not sent", "to": told})
         return 0 if told else 1
-    print(text)
+    print(embeds.to_text(built))
     return 0
 
 

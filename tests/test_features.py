@@ -7,7 +7,7 @@ import json
 import time
 from unittest import mock
 
-from fakes import (BOT_ID, DM_CH, GENERAL, GUILD_ID, OTHER_ID, OWNER_ID, TOKEN, TRIGGER_CH,
+from fakes import (shown, BOT_ID, DM_CH, GENERAL, GUILD_ID, OTHER_ID, OWNER_ID, TOKEN, TRIGGER_CH,
                    RocheTestCase, message, start_gateway)
 from test_core import cfg_with, run_cli
 from test_gateway import GUILD_CREATE, wait_for
@@ -189,7 +189,8 @@ class ReminderTest(RocheTestCase):
         self.assertEqual(reminders.fire_due(client, Store(), now=rem["at"] - 1), [])
         self.assertEqual(reminders.fire_due(client, Store(), now=rem["at"] + 5), [f"{rem['id']} sent"])
         post = self.fake.posted()[-1]["body"]
-        self.assertEqual(post["content"], f"<@{OTHER_ID}> 30分たったよ〜")
+        self.assertEqual(post["content"], f"<@{OTHER_ID}>")
+        self.assertEqual(post["embeds"][0]["description"], "30分たったよ〜")
         self.assertEqual(post["allowed_mentions"], {"parse": [], "users": [OTHER_ID]})
         self.assertEqual(Store().read().state["reminders"], [])
 
@@ -199,7 +200,7 @@ class ReminderTest(RocheTestCase):
                             "10m", "時間だよ")
         client = rest.Client(rest.TokenFileAuth(TOKEN))
         reminders.fire_due(client, Store(), now=rem["at"] + 600)
-        self.assertIn("（10分遅れ）", self.fake.posted()[-1]["body"]["content"])
+        self.assertIn("（10分遅れ）", shown(self.fake.posted()[-1]["body"]))
         rem2 = reminders.add(Store(), config.load(), {**Store().read().find(m["message_id"]),
                                                       "channel_id": "900000000000009999"},
                              "10m", "x")
@@ -236,7 +237,7 @@ class ReminderTest(RocheTestCase):
                 mock.patch.object(gateway.Gateway, "run_forever",
                                   lambda self: asyncio.sleep(1, result=0)):
             gateway.run(config.load())
-        self.assertIn("はい時間", self.fake.posted()[-1]["body"]["content"])
+        self.assertIn("はい時間", shown(self.fake.posted()[-1]["body"]))
         self.assertEqual(rem["id"][0], "r")
 
 
@@ -316,12 +317,13 @@ class ReportTest(RocheTestCase):
         run_cli("reply", a["message_id"], "やあ！")
         run_cli("skip", b["message_id"], "reacted")
         text = report.build(config.load(), time.time() - 3600)
-        self.assertIn("呼びかけ: 2件（返信 1・リアクションだけ 1・見送り 0", text)
-        self.assertIn("取りこぼし: なし", text)
+        for line in ("呼びかけ: 2件", "返信: 1件", "リアクションだけ: 1件", "見送り: 0件",
+                     "取りこぼし: なし"):
+            self.assertIn(line, text)
         rc, out, _ = run_cli("report", "--send")
         self.assertEqual(json.loads(out)["to"], [OWNER_ID])
         dm = [r for r in self.fake.posted() if r["path"] == f"/channels/{DM_CH}/messages"]
-        self.assertIn("Roche の日報", dm[-1]["body"]["content"])
+        self.assertIn("Roche の日報", dm[-1]["body"]["embeds"][0]["title"])
 
 
 # -- 8. /roche ---------------------------------------------------------------------
@@ -360,8 +362,8 @@ class SlashTest(RocheTestCase):
                     lambda: len(self.callbacks()) >= 2)
         bodies = [r["body"] for r in self.callbacks()]
         self.assertTrue(all(b["type"] == 4 and b["data"]["flags"] == 64 for b in bodies))
-        self.assertIn("Roche", bodies[0]["data"]["content"])
-        self.assertIn("リマインダーはありません", bodies[1]["data"]["content"])
+        self.assertIn("Roche の様子", shown(bodies[0]))
+        self.assertIn("ありません", shown(bodies[1]))
 
     def test_expired_interaction_falls_back_to_a_mention(self):
         item = triggers.build_item({"id": interaction("talk")["id"], "channel_id": TRIGGER_CH,

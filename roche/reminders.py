@@ -13,7 +13,7 @@ import os
 import re
 import time
 
-from roche import journal, presence, rest
+from roche import embeds, journal, presence, rest
 
 LEASE = 60.0        # seconds a firing reminder is held before another try
 LATE_NOTE = 120.0   # mark a reminder late after this many seconds
@@ -135,19 +135,17 @@ def fire_due(client, store, now: float | None = None) -> list[str]:
     done = []
     for r in _take_due(store, now):
         late = now - r["at"]
-        text = f"<@{r['user_id']}> {r['text']}"
-        if late > LATE_NOTE:
-            text += f"\n（{int(late // 60)}分遅れ）"
-        why = rest.scrub_secrets(text, getattr(client.auth, "token", None))
+        footer = "⏰ リマインダー" + (f"（{int(late // 60)}分遅れ）" if late > LATE_NOTE else "")
+        card = embeds.make(None, r["text"], footer=footer, timestamp=r["at"])
+        why = rest.scrub_secrets(r["text"], getattr(client.auth, "token", None))
         if why:
             _done(store, r["id"])
             journal.record("reminder-failed", r["id"], error=f"refused: {why}")
             done.append(f"{r['id']} refused")
             continue
         try:
-            msg = client.post(f"/channels/{r['channel_id']}/messages", {
-                "content": text,
-                "allowed_mentions": {"parse": [], "users": [r["user_id"]]}})
+            msg = embeds.send(client, r["channel_id"], card, content=f"<@{r['user_id']}>",
+                              allowed_mentions={"parse": [], "users": [r["user_id"]]})
         except rest.DiscordError as e:
             if e.status in (403, 404):  # the channel is gone or closed to the bot
                 _done(store, r["id"])

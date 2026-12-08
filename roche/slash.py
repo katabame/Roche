@@ -17,7 +17,7 @@ import hashlib
 import json
 import time
 
-from roche import __version__, daemon, presence, reminders, rest
+from roche import __version__, daemon, embeds, presence, reminders, rest
 
 COMMAND = {
     "name": "roche",
@@ -79,34 +79,46 @@ def defer(client, d: dict) -> None:
     respond(client, d, {"type": 5})  # "Roche is thinking..."
 
 
-def say_privately(client, d: dict, text: str) -> None:
-    respond(client, d, {"type": 4, "data": {"content": text[:2000], "flags": EPHEMERAL,
-                                            "allowed_mentions": {"parse": []}}})
+def say_privately(client, d: dict, answer: str | dict) -> None:
+    """Answer only the person who used the command: text or an embed."""
+    data = {"flags": EPHEMERAL, "allowed_mentions": {"parse": []}}
+    if isinstance(answer, dict):
+        data["embeds"] = [answer]
+    else:
+        data["content"] = answer[:2000]
+    respond(client, d, {"type": 4, "data": data})
 
 
-def status_text(cfg, snap) -> str:
+def status_embed(cfg, snap) -> dict:
     """``snap``: a Store snapshot (queue and state)."""
     state = snap.state
     st = daemon.status()
-    pres, _ = presence.effective(cfg)
+    pres, source = presence.effective(cfg)
     lat = [x["total"] for x in (state.get("latency") or [])[-50:] if not x.get("backfilled")]
-    lines = [f"Roche {__version__}",
-             f"・接続: {st.get('state') or '?'}"
-             + (f"（{_ago(st.get('since'))}から）" if st.get("since") else ""),
-             f"・ステータス: {presence.describe(pres)}",
-             f"・待っている呼びかけ: {len(snap.queue)}件"]
+    ready = st.get("state") == "ready"
+    fields = [
+        embeds.field("接続", ("🟢 " if ready else "🟡 ") + (st.get("state") or "?")
+                     + (f"\n{_ago(st.get('since'))}から" if st.get("since") else "")),
+        embeds.field("待っている呼びかけ", f"{len(snap.queue)}件"),
+    ]
     if lat:
         lat.sort()
-        lines.append(f"・最近の返信までの時間: 中央値 {lat[len(lat) // 2]:.1f}秒")
-    return "\n".join(lines)
+        fields.append(embeds.field("最近の返信までの時間", f"中央値 {lat[len(lat) // 2]:.1f}秒"))
+    fields.append(embeds.field("ステータス", f"{presence.describe(pres)}（{source}）", inline=False))
+    return embeds.make("Roche の様子", fields=fields, color="roche" if ready else "warn",
+                       footer=f"Roche {__version__}")
 
 
-def reminders_text(state: dict, user_id: str) -> str:
+def reminders_embed(state: dict, user_id: str) -> dict:
     mine = reminders.listing(state, user_id)
     if not mine:
-        return "リマインダーはありません。`/roche talk` で「明日9時に起こして」のように頼めます。"
-    return "\n".join(["あなたのリマインダー:"] + [
-        f"・<t:{r['at']}:f>（<t:{r['at']}:R>）{r['text'][:80]}" for r in mine[:15]])
+        return embeds.make("⏰ あなたのリマインダー",
+                           "ありません。`/roche talk` で「明日9時に起こして」のように頼めます。")
+    lines = [f"**<t:{r['at']}:f>**（<t:{r['at']}:R>）\n{r['text'][:120]}" for r in mine[:15]]
+    if len(mine) > 15:
+        lines.append(f"ほか {len(mine) - 15} 件")
+    return embeds.make("⏰ あなたのリマインダー", "\n\n".join(lines),
+                       footer=f"{len(mine)} 件")
 
 
 def _ago(ts) -> str:

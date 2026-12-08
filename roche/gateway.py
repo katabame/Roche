@@ -422,10 +422,10 @@ class Gateway:
                 await asyncio.to_thread(slash.say_privately, self.client, d,
                                         "このサーバーでは使えません。")
             elif sub == "status":
-                text = await asyncio.to_thread(slash.status_text, self.cfg, self.store.read())
+                text = await asyncio.to_thread(slash.status_embed, self.cfg, self.store.read())
                 await asyncio.to_thread(slash.say_privately, self.client, d, text)
             elif sub == "reminders":
-                text = slash.reminders_text(self.store.read().state, str(user.get("id")))
+                text = slash.reminders_embed(self.store.read().state, str(user.get("id")))
                 await asyncio.to_thread(slash.say_privately, self.client, d, text)
             elif sub == "talk":
                 await asyncio.to_thread(slash.defer, self.client, d)

@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 from unittest import mock
 
-from fakes import BOT_ID, DM_CH, OWNER_ID, RocheTestCase, message
+from fakes import shown, BOT_ID, DM_CH, OWNER_ID, RocheTestCase, message
 from test_core import run_cli
 
 from roche import config, hook, triggers, updater
@@ -85,7 +85,7 @@ class CheckTest(UpdateTestCase):
         self.assertEqual(json.loads(out)["dm_sent_to"], [OWNER_ID])
         dm = [r for r in self.fake.posted() if r["path"] == f"/channels/{DM_CH}/messages"]
         self.assertEqual(len(dm), 1)
-        self.assertIn("「更新して」と返信", dm[0]["body"]["content"])
+        self.assertIn("「更新して」と返信", shown(dm[0]["body"]))
         run_cli("update", "--check", "--notify")  # same version: no second DM
         self.assertEqual(len([r for r in self.fake.posted()
                               if r["path"] == f"/channels/{DM_CH}/messages"]), 1)

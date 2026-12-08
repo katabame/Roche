@@ -29,6 +29,7 @@ Roche は Muse（muse.ai）のカスタムコネクタです。Muse の VM に�
 - 2つのモード：`gateway`（`roche/gateway.py` の常駐デーモン、既定）と `rest`（hook 内で `poller.py` が定期取得）。
 - `roche/store.py`：`~/.roche` の `queue.json` と `state.json` を flock のトランザクションで読み書き。ファイル書き込みは `config.atomic_write`。
 - `roche/journal.py`：トリガーの行方を `journal.jsonl`（mode 600）に記録し、`roche trace` で表示。
+- `roche/embeds.py`：Roche 自身が送るもの（日報、更新の知らせ、リマインダー、スラッシュコマンドの答え）は Embed にする。`embeds.send` は「埋め込みリンク」権限がないとテキストに切り替える。Muse ワーカーの返信は会話なので普通のメッセージのまま。
 - `roche/cli.py`：ワーカーと持ち主が使うコマンドすべて。`reply` は1トリガーに1回だけ。
 - ドキュメントの役割：`WORKER.md`（Muse ワーカー向け指示、英語）、`CONNECTOR.md`（コネクタの説明、英語）、`SETUP.md`、`README.md`（持ち主向け、日本語）、`skill/SKILL.md`。設定キーを足したら `config.DEFAULTS`、検証、`config.example.json`、README/CONNECTOR を揃え、デーモンは config.json の変更を自分で読み直す（`Gateway._reload_config`）ので、起動時にしか読まないキーだけ `cli.RESTART_KEYS` に入れる。Discord から変えてよい設定は `slash_config.SETTINGS`（25件まで）に入れる。token・mode・owner_ids・guild_ids は決して入れない。
 
@@ -37,7 +38,7 @@ Roche は Muse（muse.ai）のカスタムコネクタです。Muse の VM に�
 Muse VM と同じ Python 3.12 で流す（手元の `python3` は 3.15 なので、3.13 以降の機能を誤って使っても気づけない）。3.12 は uv で入れてある（`uv python install 3.12`）。
 
 ```bash
-cd tests && uv run --no-project --python 3.12 python -W ignore -m unittest test_core test_gateway test_attachments test_speed test_autostart test_network test_reactions test_presence test_trace test_update test_review test_features test_memory test_slash_config
+cd tests && uv run --no-project --python 3.12 python -W ignore -m unittest test_core test_gateway test_attachments test_speed test_autostart test_network test_reactions test_presence test_trace test_update test_review test_features test_memory test_slash_config test_embeds
 ```
 
 - 全体で約90秒。Bash のタイムアウトを長めにするか、バックグラウンドで実行する。

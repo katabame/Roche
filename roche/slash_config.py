@@ -15,7 +15,7 @@ import copy
 import re
 import time
 
-from roche import config, journal, presence
+from roche import config, embeds, journal, presence
 
 # (setting, label shown in Discord). At most 25: Discord's limit for choices.
 SETTINGS = [
@@ -111,32 +111,50 @@ def _show(value) -> str:
     return str(value) if value != "" else "（空）"
 
 
-def handle(cfg, sub: str, opts: dict, user: dict) -> str:
+def handle(cfg, sub: str, opts: dict, user: dict) -> dict:
     """Do one /roche-config subcommand; returns the (private) answer."""
     uid = str(user.get("id") or "")
     if uid not in cfg["owner_ids"]:
-        return "この設定は Roche の持ち主だけが変えられます。"
+        return embeds.make(None, "🔒 この設定は Roche の持ち主だけが変えられます。", color="bad")
     try:
         match sub:
             case "show":
                 return show(cfg)
             case "set":
-                return change(uid, str(opts.get("setting")), str(opts.get("value", "")))
+                done = change(uid, str(opts.get("setting")), str(opts.get("value", "")))
             case "reset":
-                return reset(uid, str(opts.get("setting")))
+                done = reset(uid, str(opts.get("setting")))
             case "presence":
-                return set_presence(cfg, uid, opts)
+                done = set_presence(cfg, uid, opts)
+            case _:
+                return embeds.make(None, "知らないサブコマンドです。", color="warn")
     except Refused as e:
-        return f"⚠️ {e}"
-    return "知らないサブコマンドです。"
+        return embeds.make(None, f"⚠️ {e}", color="warn")
+    return embeds.make(None, done, color="ok")
 
 
-def show(cfg) -> str:
+GROUPS = [
+    ("💬 会話", ("reactions", "ack_reaction", "merge_messages", "history_size", "typing",
+                "triggers.dm", "triggers.channel", "trigger_channel_ids")),
+    ("🧠 記憶・リマインダー", ("memory", "memory_recap_days", "reminders_max_per_user")),
+    ("🗣️ 自分から話しかける", ("initiative.enabled", "initiative.channel_id",
+                              "initiative.quiet_hours", "initiative.max_per_day",
+                              "initiative.from", "initiative.to")),
+    ("🎭 ステータス", ("presence_mood", "presence_always", "presence_pool_minutes",
+                      "presence_mood_minutes")),
+    ("📋 日報・その他", ("daily_report.enabled", "daily_report.time", "timezone",
+                       "update_notify")),
+]
+
+
+def show(cfg) -> dict:
     shown, source = presence.effective(cfg)
-    lines = ["**Roche の設定**（`/roche-config set` で変更）"]
-    lines += [f"・`{k}`: {_show(_get(cfg, k))}" for k in SETTING_NAMES]
-    lines.append(f"・ステータス: {presence.describe(shown)}（{source}）")
-    return "\n".join(lines)
+    fields = [embeds.field(name, "\n".join(f"`{k}`: {_show(_get(cfg, k))}" for k in keys),
+                           inline=False) for name, keys in GROUPS]
+    fields.append(embeds.field("今のステータス", f"{presence.describe(shown)}（{source}）",
+                               inline=False))
+    return embeds.make("⚙️ Roche の設定", "`/roche-config set` で変更、`reset` で既定に戻せます。",
+                       fields=fields)
 
 
 def change(uid: str, key: str, value: str) -> str:

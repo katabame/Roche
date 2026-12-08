@@ -134,21 +134,33 @@ def dm_text(p: dict) -> str:
             "Muse に頼んでも更新できます。")
 
 
+def dm_embed(p: dict) -> dict:
+    from roche import embeds
+
+    changes = "\n".join(f"・{s}" for s in p["subjects"])
+    if p["behind"] > len(p["subjects"]):
+        changes += f"\n・ほか {p['behind'] - len(p['subjects'])} 件"
+    return embeds.make("🆕 Roche の新しい版があります", changes or None, fields=[
+        embeds.field("版", f"{__version__} → **{p['version']}**"),
+        embeds.field("変更", f"{p['behind']} 件")],
+        color="info",
+        footer="更新するなら、この DM に「更新して」と返信してください（Muse に頼んでも更新できます）")
+
+
 def notify_owners(cfg, client) -> list[str]:
     """DM each owner about the pending update, once per commit."""
     p = pending()
     st = read_state()
     if not p or cfg["update_notify"] not in ("dm", "both") or st.get("dm_told") == p["commit"]:
         return []
-    from roche import rest
+    from roche import embeds, rest
     from roche.store import Store
 
     told = []
     for uid in cfg["owner_ids"]:
         try:
             ch = client.post("/users/@me/channels", {"recipient_id": uid})
-            client.post(f"/channels/{ch['id']}/messages",
-                        {"content": dm_text(p), "allowed_mentions": {"parse": []}})
+            embeds.send(client, ch["id"], dm_embed(p))
             with Store().transaction() as tx:
                 tx.state["dm_channels"].setdefault(str(ch["id"]), {"user_id": str(uid),
                                                                    "name": ""})

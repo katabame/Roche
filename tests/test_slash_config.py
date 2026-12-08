@@ -2,12 +2,12 @@
 import json
 import time
 
-from fakes import GUILD_ID, OTHER_ID, OWNER_ID, TRIGGER_CH, GENERAL, RocheTestCase, message
+from fakes import shown, GUILD_ID, OTHER_ID, OWNER_ID, TRIGGER_CH, GENERAL, RocheTestCase, message
 from test_core import run_cli
 from test_features import run_gateway
 from test_reactions import set_config
 
-from roche import config, initiative, journal, presence, slash, slash_config
+from roche import config, embeds, initiative, journal, presence, slash, slash_config
 from roche.store import Store
 
 
@@ -20,9 +20,13 @@ def cfg_interaction(sub, user=OWNER_ID, **opts):
                  "options": [{"name": k, "value": v} for k, v in opts.items()]}]}}
 
 
+def say(*args) -> str:
+    return embeds.to_text(slash_config.handle(*args))
+
+
 class SlashConfigTest(RocheTestCase):
     def answers(self):
-        return [r["body"]["data"]["content"] for r in self.fake.requests
+        return [shown(r["body"]) for r in self.fake.requests
                 if r["path"].endswith("/callback")]
 
     def test_both_commands_are_registered_and_fit_discord_limits(self):
@@ -55,7 +59,7 @@ class SlashConfigTest(RocheTestCase):
         self.assertEqual(Store().read().queue[0]["message_id"], later["id"])
         body = [r["body"] for r in self.fake.requests if r["path"].endswith("/callback")][0]
         self.assertEqual(body["data"]["flags"], slash.EPHEMERAL)
-        self.assertIn("✅", body["data"]["content"])
+        self.assertIn("✅", shown(body))
         self.assertEqual(journal.read()[0]["event"], "config-set")
 
     def test_others_are_refused(self):
@@ -68,32 +72,32 @@ class SlashConfigTest(RocheTestCase):
     def test_bad_values_unknown_settings_and_reset(self):
         cfg = config.load()
         user = {"id": OWNER_ID}
-        self.assertIn("⚠️", slash_config.handle(cfg, "set", {"setting": "reactions",
+        self.assertIn("⚠️", say(cfg, "set", {"setting": "reactions",
                                                              "value": "always"}, user))
         self.assertEqual(config.load()["reactions"], "sometimes")
-        self.assertIn("変えられません", slash_config.handle(
+        self.assertIn("変えられません", say(
             cfg, "set", {"setting": "owner_ids", "value": OTHER_ID}, user))
         self.assertEqual(config.load()["owner_ids"], [OWNER_ID])
-        slash_config.handle(cfg, "set", {"setting": "initiative.enabled", "value": "true"}, user)
+        say(cfg, "set", {"setting": "initiative.enabled", "value": "true"}, user)
         self.assertTrue(config.load()["initiative"]["enabled"])
         self.assertEqual(config.load()["initiative"]["quiet_hours"], 3)  # the rest kept
-        slash_config.handle(cfg, "reset", {"setting": "initiative.enabled"}, user)
+        say(cfg, "reset", {"setting": "initiative.enabled"}, user)
         self.assertFalse(config.load()["initiative"]["enabled"])
-        text = slash_config.handle(config.load(), "show", {}, user)
+        text = say(config.load(), "show", {}, user)
         self.assertIn("`reactions`: sometimes", text)
 
     def test_presence(self):
         user = {"id": OWNER_ID}
-        text = slash_config.handle(config.load(), "presence",
+        text = say(config.load(), "presence",
                                    {"text": "雨の音", "type": "listening", "for": "2h"}, user)
         self.assertIn("Listening to 雨の音", text)
         self.assertEqual(presence.read_mood()["activity"], "雨の音")
-        slash_config.handle(config.load(), "presence", {"clear": True}, user)
+        say(config.load(), "presence", {"clear": True}, user)
         self.assertIsNone(presence.read_mood())
-        slash_config.handle(config.load(), "presence", {"text": "お昼寝中", "status": "idle"}, user)
+        say(config.load(), "presence", {"text": "お昼寝中", "status": "idle"}, user)
         self.assertEqual(config.load()["presence"],
                          {"activity": "お昼寝中", "type": "custom", "status": "idle"})
-        self.assertIn("⚠️", slash_config.handle(config.load(), "presence",
+        self.assertIn("⚠️", say(config.load(), "presence",
                                                 {"text": "x", "for": "soon"}, user))
 
     def test_cli_change_is_picked_up_without_restart(self):

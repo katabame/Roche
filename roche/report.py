@@ -8,7 +8,7 @@ background, so it never waits on Discord.
 import statistics
 import time
 
-from roche import __version__, daemon, journal, presence, rest
+from roche import __version__, daemon, embeds, journal, presence, rest
 from roche.store import Store
 
 LATE_WINDOW = 3 * 3600
@@ -38,7 +38,7 @@ def mark_sent(cfg, store, now: float | None = None) -> float:
     return since
 
 
-def build(cfg, since: float, now: float | None = None) -> str:
+def build_embed(cfg, since: float, now: float | None = None) -> dict:
     now = time.time() if now is None else now
     rows = [r for r in journal.read() if r.get("at", 0) >= since]
     count = {}
@@ -55,47 +55,67 @@ def build(cfg, since: float, now: float | None = None) -> str:
     reasons = {}
     for s in starts:
         reasons[s.get("reason")] = reasons.get(s.get("reason"), 0) + 1
-    date = presence.local_now(cfg, now).strftime("%m/%d")
+    local = presence.local_now(cfg, now)
     triggers = sum(1 for r in rows if r["event"] == "queued" and r.get("kind") != "initiative")
-    lines = [f"📋 Roche の日報（{date}）",
-             f"・呼びかけ: {triggers}件（返信 {count.get('replied', 0)}"
-             f"・リアクションだけ {reacted}・見送り {len(skipped) - reacted}"
-             f"・まとめて返信 {count.get('merged', 0)}）"]
-    if any(lost.values()):
-        lines.append(f"・取りこぼし: 期限切れ {lost['expired']}・古すぎ {lost['too-old']}"
-                     f"・受け取り失敗 {lost['error']}・送信失敗 {lost['reply-failed']}")
-    else:
-        lines.append("・取りこぼし: なし")
-    if totals:
-        lines.append(f"・返信までの時間: 中央値 {statistics.median(totals):.1f}秒"
-                     f"（最長 {max(totals):.0f}秒）")
-    if starts:
-        lines.append(f"・デーモンの起動: {len(starts)}回（VM 再起動 {reasons.get('vm-reboot', 0)}"
-                     f"・異常終了 {reasons.get('crash', 0)}・その他 {reasons.get('start', 0)}）")
-    else:
-        lines.append("・デーモン: 止まらず稼働")
-    if count.get("reminder-fired") or count.get("reminder-set"):
-        lines.append(f"・リマインダー: 登録 {count.get('reminder-set', 0)}"
-                     f"・送信 {count.get('reminder-fired', 0)}"
-                     f"（残り {len(snap.get('reminders') or [])}）")
+    fields = [
+        embeds.field("💬 呼びかけ", f"{triggers}件"),
+        embeds.field("✉️ 返信", f"{count.get('replied', 0)}件"),
+        embeds.field("👍 リアクションだけ", f"{reacted}件"),
+        embeds.field("🙈 見送り", f"{len(skipped) - reacted}件"),
+    ]
+    if count.get("merged"):
+        fields.append(embeds.field("🧩 まとめて返信", f"{count['merged']}件"))
     ini = sum(1 for r in rows if r["event"] == "queued" and r.get("kind") == "initiative")
     if ini:
-        lines.append(f"・自分から話しかけた: {ini}回")
+        fields.append(embeds.field("🗣️ 自分から話しかけた", f"{ini}回"))
+    if totals:
+        fields.append(embeds.field("⏱️ 返信までの時間",
+                                   f"中央値 {statistics.median(totals):.1f}秒（最長 {max(totals):.0f}秒）",
+                                   inline=False))
+    if any(lost.values()):
+        fields.append(embeds.field("⚠️ 取りこぼし",
+                                   f"期限切れ {lost['expired']}・古すぎ {lost['too-old']}"
+                                   f"・受け取り失敗 {lost['error']}・送信失敗 {lost['reply-failed']}"
+                                   "\n詳しくは `roche trace`", inline=False))
+    else:
+        fields.append(embeds.field("✅ 取りこぼし", "なし", inline=False))
+    if starts:
+        fields.append(embeds.field("🖥️ デーモンの起動",
+                                   f"{len(starts)}回（VM 再起動 {reasons.get('vm-reboot', 0)}"
+                                   f"・異常終了 {reasons.get('crash', 0)}"
+                                   f"・その他 {reasons.get('start', 0)}）", inline=False))
+    else:
+        fields.append(embeds.field("🖥️ デーモン", "止まらず稼働", inline=False))
+    if count.get("reminder-fired") or count.get("reminder-set"):
+        fields.append(embeds.field("⏰ リマインダー",
+                                   f"登録 {count.get('reminder-set', 0)}"
+                                   f"・送信 {count.get('reminder-fired', 0)}"
+                                   f"（残り {len(snap.get('reminders') or [])}）", inline=False))
     from roche import updater
 
     p = updater.pending()
-    lines.append(f"・更新: {__version__} → {p['version']} があります（DM で「更新して」）"
-                 if p else f"・バージョン: {__version__}（最新）")
-    return "\n".join(lines)
+    if p:
+        fields.append(embeds.field("🆕 更新", f"{__version__} → {p['version']} があります"
+                                              "（DM で「更新して」）", inline=False))
+    hours = round((now - since) / 3600)
+    return embeds.make(f"📋 Roche の日報（{local.strftime('%m/%d')}）",
+                       f"直近 {hours} 時間のまとめです。", fields=fields,
+                       color="warn" if any(lost.values()) else "roche",
+                       footer=f"Roche {__version__}" + ("" if p else "（最新）"),
+                       timestamp=now)
 
 
-def send(cfg, client, text: str) -> list[str]:
+def build(cfg, since: float, now: float | None = None) -> str:
+    """The report as plain text (for the terminal)."""
+    return embeds.to_text(build_embed(cfg, since, now))
+
+
+def send(cfg, client, report: dict) -> list[str]:
     told = []
     for uid in cfg["owner_ids"]:
         try:
             ch = client.post("/users/@me/channels", {"recipient_id": uid})
-            client.post(f"/channels/{ch['id']}/messages",
-                        {"content": text, "allowed_mentions": {"parse": []}})
+            embeds.send(client, ch["id"], report)
             told.append(uid)
         except rest.DiscordError:
             continue

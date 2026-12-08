@@ -61,6 +61,16 @@ def message(channel_id, author_id, content, *, bot=False, mentions=(), ref=None,
     return m
 
 
+def shown(body: dict) -> str:
+    """What a person sees of a message or interaction body: text and embeds."""
+    from roche import embeds
+
+    body = body.get("data", body)
+    parts = [body.get("content") or ""]
+    parts += [embeds.to_text(e) for e in body.get("embeds") or []]
+    return "\n".join(p for p in parts if p)
+
+
 class FakeDiscord:
     """REST routes over in-memory channels."""
 
@@ -76,6 +86,7 @@ class FakeDiscord:
         self.bot_role_perms = (1 << 15) | (1 << 6)  # Attach Files, Add Reactions
         self.overwrites: dict[str, list] = {}
         self.forbid_status = None  # e.g. 403 to refuse uploads
+        self.no_embeds = False  # the bot may not embed links in this server
         self.emojis = [{"id": "900000000000000090", "name": "roche_smile"},
                        {"id": "900000000000000091", "name": "dance", "animated": True}]
         self.commands: dict[str, list] = {}
@@ -139,8 +150,9 @@ class FakeDiscord:
         if m and method == "POST":
             if m[1] not in self.messages:
                 return 404, {"message": "Unknown Channel", "code": 10003}
-            if self.forbid_status:
-                return self.forbid_status, {"message": "Missing Permissions", "code": 50013}
+            if self.forbid_status or (self.no_embeds and body.get("embeds")):
+                return self.forbid_status or 403, {"message": "Missing Permissions",
+                                                   "code": 50013}
             sent = message(m[1], BOT_ID, body["content"], bot=True)
             self.add(sent)
             return 200, sent
