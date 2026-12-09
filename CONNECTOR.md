@@ -80,6 +80,12 @@ roche reply <message_id> --thread "<title>" - <<'EOF'
 <the reply, posted in a new thread started from the trigger (threads.enabled)>
 EOF
 roche events [--user <id>] [--cancel <event id>]   # plans and birthdays kept
+roche reply <message_id> --later 15m --later-note "<what to do>" - <<'EOF'
+<a first, short answer; the question comes back as a "later" item then>
+EOF
+roche reply <message_id> --message-for-owner "<message>" - <<'EOF'
+<the reply; Roche DMs the message to the owners>
+EOF
 roche react <message_id> <emoji>
 roche skip <message_id> "<reason>"
 roche edit <own message_id> -        # fix one of Roche's own messages (text from stdin)
@@ -163,6 +169,11 @@ roche config set injection_filter mark     # messages trying to instruct Roche: 
 roche config set doctor_daily true         # `roche doctor` once a day; problems go into the daily report
 roche mute 2h                              # silence Roche (owners' DMs still answered); `roche mute off`
 roche report --period week                 # the weekly (or month) summary; --send DMs it
+roche config set owner_messages '{"enabled": true, "max_per_person_per_day": 3}'   # "tell the owner ..."
+roche config set reaction_feedback true    # count reactions to Roche's messages (weekly summary, persona refresh)
+roche inbox [--all] [--clear]              # messages people left for the owner
+roche feedback [--days 7]                  # which of Roche's messages people liked or not
+roche status-page [--send]                 # the status page as one HTML file (~/.roche/status.html); /roche-config page in Discord
 roche restart                              # only after mode / auth / bot_user_id / application_id (the daemon reloads the rest itself)
 ```
 

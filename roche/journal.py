@@ -65,7 +65,7 @@ def traces(limit: int = 10) -> list[dict]:
     by_id: dict[str, dict] = {}
     for row in read():
         if row["event"].startswith(("reminder-", "report-", "config-", "persona-", "mute-",
-                                    "limit-", "doctor-", "event-", "summary-")):
+                                    "limit-", "doctor-", "event-", "summary-", "inbox-")):
             continue  # not triggers
         t = by_id.setdefault(row["message_id"], {"message_id": row["message_id"],
                                                   "events": []})
@@ -90,6 +90,7 @@ def outcome(events: list[dict]) -> str:
             "error": f"failed to take it: {events[-1].get('error', '?')}",
             "reply-failed": f"reply failed: {events[-1].get('error', '?')}",
             "news-repeat": "refused: repeats a story already posted",
+            "later-set": "replied; will get back later",
             "muted": "not queued: Roche was muted",
             "capped": "not queued: the daily wake limit was reached",
             "flood": "not queued: too many messages in a short time",

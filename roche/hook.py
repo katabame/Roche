@@ -121,9 +121,14 @@ def _own_jobs(cfg, store: Store, now: float) -> None:
 
 def _side_jobs(cfg, store: Store, now: float) -> None:
     """Things the hook starts besides waking the worker; none may block it."""
-    from roche import report, stats
+    from roche import later, report, stats
 
     _own_jobs(cfg, store, now)
+    try:  # promised answers: past the wake limit too (later waits out a mute itself)
+        if later.maybe_queue(cfg, store, now):
+            log.info("queued: later")
+    except Exception as e:  # noqa: BLE001
+        log.info("later skipped: %s", e)
     try:
         if report.due(cfg, store.read().state, now):
             report.mark_sent(cfg, store, now)  # marked first: never twice

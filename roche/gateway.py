@@ -37,8 +37,11 @@ GUILD_MESSAGE_TYPING = 1 << 11      # to wait while a person is still typing
 DIRECT_MESSAGES = 1 << 12
 DIRECT_MESSAGE_TYPING = 1 << 14
 MESSAGE_CONTENT = 1 << 15
+GUILD_MESSAGE_REACTIONS = 1 << 10   # reactions to Roche's messages (feedback)
+DIRECT_MESSAGE_REACTIONS = 1 << 13
 INTENTS = (GUILDS | GUILD_EXPRESSIONS | GUILD_MESSAGES | GUILD_MESSAGE_TYPING
-           | DIRECT_MESSAGES | DIRECT_MESSAGE_TYPING | MESSAGE_CONTENT)
+           | DIRECT_MESSAGES | DIRECT_MESSAGE_TYPING | MESSAGE_CONTENT
+           | GUILD_MESSAGE_REACTIONS | DIRECT_MESSAGE_REACTIONS)
 REMINDER_CHECK = 10.0  # seconds between looks for due reminders
 
 FATAL_CLOSE = {
@@ -378,6 +381,12 @@ class Gateway:
                 self.guild_names.pop(str(d.get("id")), None)
             case "MESSAGE_CREATE":
                 await self._message(d)
+            case "MESSAGE_REACTION_ADD" | "MESSAGE_REACTION_REMOVE":
+                if self.cfg["reaction_feedback"]:
+                    from roche import feedback
+
+                    await asyncio.to_thread(feedback.react, d, self.bot_id,
+                                            event == "MESSAGE_REACTION_ADD")
 
     # -- a person still typing: hold their trigger to answer them once ----
     def _note_typing(self, cid: str, uid: str) -> None:
@@ -429,6 +438,8 @@ class Gateway:
                 await asyncio.to_thread(slash.say_privately, self.client, d, text)
             elif sub in ("talk", "button"):
                 await asyncio.to_thread(self._take_interaction, d, sub, opts, user, gid)
+            elif sub == "config:page":
+                await asyncio.to_thread(self._send_page, d, user)
             elif sub == "complete:config":
                 choices = slash_config.suggest(self.cfg, user, opts.get("typed"))
                 await asyncio.to_thread(slash.suggestions, self.client, d, choices)
@@ -440,6 +451,18 @@ class Gateway:
                 self._reload_config()
         except rest.DiscordError as e:
             log.info("could not answer /roche %s: %s", sub, e)
+
+    def _send_page(self, d: dict, user: dict) -> None:
+        """/roche-config page: the status page, privately, as an HTML file."""
+        from roche import embeds, statuspage
+
+        if not self.cfg.is_owner(str(user.get("id") or "")):
+            slash.say_privately(self.client, d, embeds.make(
+                None, "🔒 状況ページは Roche の持ち主だけが見られます。", color="bad"))
+            return
+        html = statuspage.build(self.cfg)
+        slash.say_privately(self.client, d, "📊 Roche の状況ページです。ブラウザで開いてください。",
+                            files=[(statuspage.FILENAME, html.encode(), "text/html")])
 
     REFUSED_TEXT = {
         "muted": "今はお休み中です（ミュート）。また後で話しかけてね。",

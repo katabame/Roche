@@ -99,22 +99,25 @@ def suggestions(client, d: dict, choices: list[dict]) -> None:
     respond(client, d, {"type": 8, "data": {"choices": choices}})
 
 
-def respond(client, d: dict, body: dict) -> None:
-    client.post(f"/interactions/{d['id']}/{d['token']}/callback", body)
+def respond(client, d: dict, body: dict, files=None) -> None:
+    client.post(f"/interactions/{d['id']}/{d['token']}/callback", body, files=files)
 
 
 def defer(client, d: dict) -> None:
     respond(client, d, {"type": 5})  # "Roche is thinking..."
 
 
-def say_privately(client, d: dict, answer: str | dict) -> None:
-    """Answer only the person who used the command: text or an embed."""
+def say_privately(client, d: dict, answer: str | dict, files=None) -> None:
+    """Answer only the person who used the command: text or an embed
+    (with ``files`` [(name, bytes, content_type)] attached)."""
     data = {"flags": EPHEMERAL, "allowed_mentions": {"parse": []}}
     if isinstance(answer, dict):
         data["embeds"] = [answer]
     else:
         data["content"] = answer[:2000]
-    respond(client, d, {"type": 4, "data": data})
+    if files:
+        data["attachments"] = [{"id": i, "filename": f[0]} for i, f in enumerate(files)]
+    respond(client, d, {"type": 4, "data": data}, files=files)
 
 
 def status_embed(cfg, snap) -> dict:

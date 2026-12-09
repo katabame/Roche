@@ -421,3 +421,157 @@ class DoctorTest(Base):
         text = report.build(config.load(), time.time() - 3600)
         self.assertIn("点検", text)
         self.assertIn(probs[0][:30], text)
+
+
+# -- 12. messages for the owner ------------------------------------------------------------
+from roche import feedback, inbox, later, persona, statuspage  # noqa: E402
+
+
+class InboxTest(Base):
+    def dms(self):
+        return [r for r in self.fake.posted() if r["path"] == f"/channels/{DM_CH}/messages"]
+
+    def test_passed_on_at_once_and_reported(self):
+        m = queue(self.fake.add(message(TRIGGER_CH, OTHER_ID, "持ち主さんに、明日の集合は10時って伝えて")))
+        rc, out, err = run_cli("reply", m["message_id"], "伝えておくね！",
+                               "--message-for-owner", "明日の集合は10時です")
+        self.assertEqual(rc, 0, err)
+        res = json.loads(out)
+        self.assertEqual(res["message_for_owner"]["delivered_to"], [OWNER_ID])
+        dm = self.dms()[-1]["body"]["embeds"][0]
+        self.assertIn("伝言", dm["title"])
+        self.assertEqual(dm["description"], "明日の集合は10時です")
+        self.assertIn(m["message_id"], shown({"embeds": [dm]}))  # the link to the talk
+        rows = json.loads(run_cli("inbox")[1])
+        self.assertEqual((rows[0]["text"], rows[0]["delivered"]), ("明日の集合は10時です", True))
+        self.assertIn("伝言（1件）", report.build(config.load(), time.time() - 3600))
+
+    def test_limits(self):
+        set_config(owner_messages={"enabled": True, "max_per_person_per_day": 1})
+        a = queue(self.fake.add(message(TRIGGER_CH, OTHER_ID, "伝えて")))
+        run_cli("reply", a["message_id"], "うん", "--message-for-owner", "一つ目")
+        b = queue(self.fake.add(message(TRIGGER_CH, OTHER_ID, "これも伝えて")))
+        before = len(self.fake.posted())
+        self.assertEqual(run_cli("reply", b["message_id"], "うん", "--message-for-owner", "二つ目")[0], 2)
+        self.assertEqual(len(self.fake.posted()), before)  # nothing sent
+        mine = queue(self.fake.add(message(TRIGGER_CH, OWNER_ID, "自分に伝言")))
+        self.assertEqual(run_cli("reply", mine["message_id"], "x", "--message-for-owner", "x")[0], 2)
+
+
+# -- 13. answering later ---------------------------------------------------------------------
+class LaterTest(Base):
+    def test_handed_back_and_answered_under_the_question(self):
+        m = queue(self.fake.add(message(TRIGGER_CH, OTHER_ID, "新しい美術館って何時まで？")))
+        rc, out, err = run_cli("reply", m["message_id"], "ちょっと調べてから返すね！",
+                               "--later", "15m", "--later-note", "美術館の開館時間を調べる")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("later", json.loads(out))
+        self.assertEqual(journal.traces()[-1]["outcome"], "replied; will get back later")
+        cfg = config.load()
+        self.assertEqual(later.maybe_queue(cfg, Store(), time.time() + 60), [])
+        item = later.maybe_queue(cfg, Store(), time.time() + 16 * 60)[0]
+        self.assertEqual((item["kind"], item["content"], item["origin_message_id"]),
+                         ("later", "新しい美術館って何時まで？", m["message_id"]))
+        self.assertEqual(item["later"]["note"], "美術館の開館時間を調べる")
+        self.assertEqual(item["later"]["you_said"], "ちょっと調べてから返すね！")
+        rc, _, err = run_cli("reply", item["message_id"], "17時までだって！")
+        self.assertEqual(rc, 0, err)
+        body = self.fake.posted()[-1]["body"]
+        self.assertEqual(body["message_reference"]["message_id"], m["message_id"])
+        self.assertNotIn("later", Store().read().state)
+
+    def test_waits_out_a_mute_and_checks(self):
+        m = queue(self.fake.add(message(TRIGGER_CH, OTHER_ID, "調べて")))
+        for bad in (["--later", "30s"], ["--later", "2d"], ["--later-note", "x"]):
+            self.assertEqual(run_cli("reply", m["message_id"], "x", *bad)[0], 2)
+        run_cli("reply", m["message_id"], "あとでね", "--later", "5m")
+        run_cli("mute", "1h")
+        self.assertEqual(later.maybe_queue(config.load(), Store(), time.time() + 6 * 60), [])
+        self.assertEqual(len(Store().read().state["later"]), 1)  # still promised
+        run_cli("mute", "off")
+        self.assertEqual(len(later.maybe_queue(config.load(), Store(), time.time() + 6 * 60)), 1)
+
+
+# -- 14. reactions to Roche's messages ----------------------------------------------------------
+def reaction(mid, emoji, user=OTHER_ID, author=BOT_ID):
+    return {"user_id": user, "channel_id": TRIGGER_CH, "message_id": mid, "guild_id": GUILD_ID,
+            "emoji": {"id": None, "name": emoji}, "message_author_id": author}
+
+
+class FeedbackTest(Base):
+    def test_counted_and_summed_up(self):
+        m = queue(self.fake.add(message(TRIGGER_CH, OTHER_ID, "おもしろい話して")))
+        rc, out, err = run_cli("reply", m["message_id"], "猫が鍵盤の上で寝てた話する？")
+        self.assertEqual(rc, 0, err)
+        mid = json.loads(out)["message_ids"][0]
+        n = queue(self.fake.add(message(TRIGGER_CH, OTHER_ID, "もう一つ")))
+        _, out2, _ = run_cli("reply", n["message_id"], "それはまた今度")
+        mid2 = json.loads(out2)["message_ids"][0]
+        run_gateway([("MESSAGE_REACTION_ADD", reaction(mid, "😂")),
+                     ("MESSAGE_REACTION_ADD", reaction(mid, "❤️", user=OWNER_ID)),
+                     ("MESSAGE_REACTION_ADD", reaction(mid, "👀", user=BOT_ID)),  # Roche's own
+                     ("MESSAGE_REACTION_ADD", reaction(mid2, "👎")),
+                     ("MESSAGE_REACTION_ADD", reaction(mid2, "🤔")),
+                     ("MESSAGE_REACTION_REMOVE", reaction(mid2, "🤔", author=None))],
+                    lambda: feedback.read()["messages"][mid2]["emojis"] == {"👎": 1})
+        rec = feedback.read()["messages"][mid]
+        self.assertEqual((rec["pos"], rec["neg"], rec["emojis"]), (2, 0, {"😂": 1, "❤️": 1}))
+        fb = feedback.summary(7)
+        self.assertEqual(fb["liked"][0]["text"], "猫が鍵盤の上で寝てた話する？")
+        self.assertEqual(fb["disliked"][0]["text"], "それはまた今度")
+        week = report.embeds.to_text(report.build_summary(config.load(), "week"))
+        self.assertIn("喜ばれた発言", week)
+        self.assertIn("いまいちだった発言", week)
+        self.assertEqual(json.loads(run_cli("feedback")[1])["reactions"], 3)
+
+    def test_persona_refresh_carries_it(self):
+        pfile = f"{self.tmp}/persona.md"
+        open(pfile, "w").write("わたしはロシュ。\n")
+        set_config(persona_file=pfile)
+        feedback.remember(TRIGGER_CH, [("1", "いい天気だね")])
+        feedback.react(reaction("1", "👍"), BOT_ID, True)
+        task = persona.refresh_task(config.load(), Store(), time.time() + 3 * 86400)
+        self.assertEqual(task["feedback"]["liked"][0]["text"], "いい天気だね")
+
+
+# -- 15. the status page ------------------------------------------------------------------------
+class StatusPageTest(Base):
+    def test_page_is_escaped_and_sent(self):
+        bad = self.fake.add(message(TRIGGER_CH, OTHER_ID, "<script>alert(1)</script>"))
+        bad["author"]["global_name"] = "<b>mallory</b>"
+        m = queue(bad)
+        run_cli("reply", m["message_id"], "こんにちは")
+        page = statuspage.build(config.load())
+        self.assertTrue(page.startswith("<!DOCTYPE html>"))
+        self.assertNotIn("<script>", page)
+        self.assertIn("&lt;script&gt;", page)
+        self.assertIn("&lt;b&gt;mallory&lt;/b&gt;", page)
+        for part in ("いまの状態", "返信までの時間", "日ごとの呼びかけ", "最近の呼びかけ", "点検"):
+            self.assertIn(part, page)
+        rc, out, err = run_cli("status-page", "--send")
+        self.assertEqual(rc, 0, err)
+        res = json.loads(out)
+        self.assertTrue(open(res["file"]).read().startswith("<!DOCTYPE html>"))
+        self.assertEqual(res["sent_to"], [OWNER_ID])
+        sent = [r for r in self.fake.requests if r["path"] == f"/channels/{DM_CH}/messages"][-1]
+        self.assertEqual(sent["files"][0]["filename"], statuspage.FILENAME)
+
+    def test_from_discord_owner_only(self):
+        def page_cmd(user):
+            d = interaction("page")
+            d["data"]["name"] = "roche-config"
+            d["member"]["user"]["id"] = user
+            d["token"] = f"tok-page-{user}"
+            return d
+        run_gateway([("INTERACTION_CREATE", page_cmd(OWNER_ID)),
+                     ("INTERACTION_CREATE", page_cmd(OTHER_ID))],
+                    lambda: len([r for r in self.fake.requests
+                                 if r["path"].endswith("/callback")]) >= 2)
+        cbs = {r["path"]: r for r in self.fake.requests if r["path"].endswith("/callback")}
+        mine = next(r for p, r in cbs.items() if f"tok-page-{OWNER_ID}" in p)
+        theirs = next(r for p, r in cbs.items() if f"tok-page-{OTHER_ID}" in p)
+        self.assertEqual(mine["body"]["data"]["flags"], 64)
+        self.assertEqual(mine["files"][0]["content_type"], "text/html")
+        self.assertIn("Roche の状況", mine["files"][0]["content"].decode())
+        self.assertFalse(theirs["files"])
+        self.assertIn("持ち主だけ", shown(theirs["body"]))

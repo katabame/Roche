@@ -127,5 +127,10 @@
     "messages": 8,
     "seconds": 60
   },
-  "injection_filter": "mark"
+  "injection_filter": "mark",
+  "owner_messages": {
+    "enabled": true,
+    "max_per_person_per_day": 3
+  },
+  "reaction_feedback": true
 }

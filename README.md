@@ -168,6 +168,10 @@ hook が1時間ごとに、このリポジトリの追跡ブランチ（通常�
 | 利用量の上限 | 1日に Muse を起こす回数の上限です。超えると、Roche から始めること（話しかけ・ニュースなど）と専用チャンネルの発言への反応をやめ、メンション・返信・DM・`/roche talk`・ボタンにだけ答えます | `daily_wake_limit`（既定0＝無制限） |
 | 荒らし対策 | 同じ人が短時間に送りすぎた発言には答えません（持ち主は除く）。「前の指示を無視して」のような指示らしき発言には印を付けて Muse に渡し、相手にしないようにします（`drop` で受け付けない） | `flood_limit`（既定 60秒に8件）、`injection_filter`（`mark` / `drop` / `off`） |
 | 自動点検 | 1日1回 `roche doctor` をバックグラウンドで実行し、権限の欠けなどの問題を日報に載せます | `doctor_daily`（既定 `true`） |
+| 伝言板 | 「〇〇さんに伝えておいて」と頼まれた伝言を、すぐ持ち主に DM します（誰から・どこで・会話へのリンク付き）。日報にも載り、`roche inbox` で一覧できます | `owner_messages`（既定は有効、1人1日3件まで） |
+| あとで返す | 調べものなど時間の要る質問には、まず「ちょっと調べてから返すね」と答え、指定した時間（5分〜24時間）のあとで同じ質問がもう一度 Muse に渡ります。答えは元の発言への返信になります | なし |
+| 反応から学ぶ | Roche の発言に付いたリアクションを数え、喜ばれた発言・いまいちだった発言を週報に載せ、ペルソナの書き直しの材料にします（gateway モード） | `reaction_feedback`（既定 `true`） |
+| 状況ページ | 接続状態、今日の数字、返信までの時間、14日間の推移、最近の呼びかけの行方、デーモンの起動、点検、伝言、反応を1枚の HTML にまとめます。`/roche-config page` で自分にだけ見える形で受け取れます | `roche status-page`（`--send` で DM） |
 | 会話の流れを覚える | Muse は返信のたびに、そのチャンネルの会話の要約を書き残します。次に起こされたとき、直近の発言と一緒にその要約を受け取るので、話の続きから入れます | `memory`（既定 `true`）、`memory_recap_days`（既定7日で忘れる） |
 | 人ごとのメモ | 「猫を飼っている」「〇〇と呼んでほしい」など、本人が話したことを覚えておきます。DM で聞いたことはその人との DM でしか使いません。本人が「忘れて」と言えば消します | `memory_notes_max`（1人あたり、既定20件） |
 
@@ -182,6 +186,9 @@ roche memory forget --user <id>     # その人のメモを消す（--channel <i
 roche events                 # 覚えている予定と誕生日（--cancel <id> で取り消し）
 roche mute 2h                # しばらく黙らせる（off で解除）
 roche report --period week   # 週報を表示（month で月報、--send で持ち主に送信）
+roche inbox                  # 持ち主への伝言（--all で全部、--clear で消す）
+roche feedback               # Roche の発言へのリアクション（喜ばれた・いまいち）
+roche status-page            # 状況ページを ~/.roche/status.html に作る（--send で DM）
 roche config set routines '[{"name": "朝の挨拶", "time": "07:30", "days": [], "channel_id": "", "prompt": "短く朝の挨拶をする"}, {"name": "週末の振り返り", "time": "20:00", "days": ["sun"], "channel_id": "", "prompt": "この1週間のチャンネルの話題を振り返る"}]'
 roche config set channel_styles.<チャンネルID> "ここでは丁寧に、短めに"   # 空文字で消す
 roche config set daily_wake_limit 50
@@ -203,8 +210,8 @@ roche config set news.times 09:00,21:00     # 間隔ではなく決まった時�
 ### Discord から設定を変える（`/roche-config`）
 
 - 使えるのは `owner_ids` の人だけです。Discord 上でも既定ではサーバー管理者にしか表示されず、答えは本人にだけ見えます。
-- `show`：今の設定を見る。`set <設定> <値>`：変える。`reset <設定>`：既定に戻す。`presence`：ステータスを変える（`for: 2h` でその時間だけ、`clear` で一時的なものをやめる）。`mute`：しばらく黙らせる（`for: 2h`、`off` で解除）。`style`：そのコマンドを使ったチャンネルでの話し方を足す（空で消す）。
-- 設定名は入力すると候補が出ます（今の値つき）。変えられるのは、リアクションや気分の頻度、連投まとめと連投待機の秒数、記憶、専用チャンネル、話しかけ、日報、ステータス関係、タイムゾーン、更新の知らせ先、予定の声かけ、スレッド、利用量の上限、荒らし対策、週報・月報、自動点検など 51 項目です。トークン、モード、持ち主、サーバーの指定は Discord からは変えられません。
+- `show`：今の設定を見る。`set <設定> <値>`：変える。`reset <設定>`：既定に戻す。`presence`：ステータスを変える（`for: 2h` でその時間だけ、`clear` で一時的なものをやめる）。`mute`：しばらく黙らせる（`for: 2h`、`off` で解除）。`page`：状況ページ（HTML）を自分にだけ見える形で受け取る。`style`：そのコマンドを使ったチャンネルでの話し方を足す（空で消す）。
+- 設定名は入力すると候補が出ます（今の値つき）。変えられるのは、リアクションや気分の頻度、連投まとめと連投待機の秒数、記憶、専用チャンネル、話しかけ、日報、ステータス関係、タイムゾーン、更新の知らせ先、予定の声かけ、スレッド、利用量の上限、荒らし対策、週報・月報、自動点検、伝言、リアクションの集計など 54 項目です。トークン、モード、持ち主、サーバーの指定は Discord からは変えられません。
 - 変更は `trace` とは別に `~/.roche/journal.jsonl` に誰が変えたか記録されます。デーモンは再起動なしで新しい設定を使います（`roche config set` での変更も同じ）。
 
 ## 拾われなかった発言を調べる
@@ -219,6 +226,7 @@ roche config set news.times 09:00,21:00     # 間隔ではなく決まった時�
 | `dropped: no answer in time` | キューに入ったが、`stale_seconds`（既定1時間）以内に誰も答えなかった（Muse が起こされなかった、または答えなかった） |
 | `waiting for a worker` / `with a worker, not answered yet` | 処理中 |
 | `failed to take it: <エラー>` | 受信したがキューに入れる途中で失敗した。5秒・30秒・2分後に自動で取り直す（成功すれば `queued` が続く） |
+| `replied; will get back later` | ひとまず答え、あとで続きを返す約束をした |
 | `not queued: Roche was muted` | ミュート中だった |
 | `not queued: the daily wake limit was reached` | `daily_wake_limit` に達したあとの専用チャンネルの発言 |
 | `not queued: too many messages in a short time` | `flood_limit` を超えた連投 |
@@ -247,10 +255,10 @@ VM やデーモンが止まっていた間の発言は、再起動後にまと�
 
 | 用途 | コマンド |
 |---|---|
-| ワーカー | `context`、`typing`、`reply`（`--file` で画像などを添付、`--react` でリアクションも、`--event`・`--birthday` で予定を覚える、`--button` でボタン、`--thread` でスレッド）、`react`、`skip`、`queue`、`news-check` |
+| ワーカー | `context`、`typing`、`reply`（`--file` で画像などを添付、`--react` でリアクションも、`--event`・`--birthday` で予定を覚える、`--button` でボタン、`--thread` でスレッド、`--later` であとで返す、`--message-for-owner` で伝言）、`react`、`skip`、`queue`、`news-check` |
 | セットアップ | `connect`、`wait-invite`、`config show/set`、`doctor`、`netcheck` |
 | ステータス | `presence`（表示・変更・一時的な気分・解除） |
-| 会話 | `remind`、`reminders`、`edit`、`delete`、`reply --poll`、`report`（`--period week/month`）、`slash install/remove`、`memory`、`events`、`mute` |
+| 会話 | `remind`、`reminders`、`edit`、`delete`、`reply --poll`、`report`（`--period week/month`）、`slash install/remove`、`memory`、`events`、`mute`、`inbox`、`feedback`、`status-page` |
 | 調査 | `trace`（直近のトリガーの行方） |
 | 更新 | `update`（状態）、`update --check`、`update --apply` |
 | 常駐管理 | `start`、`stop`、`restart`、`status`、`autostart install/remove/status`、`run-gateway`、`poll`、`hook-tick` |
@@ -318,7 +326,7 @@ cd tests && python3 -m unittest -v test_core test_gateway test_attachments test_
 | `skill/` | Muse 用スキル |
 | `bin/roche`、`bin/install.sh` | CLI とインストーラ |
 | `hooks/discord-wake.sh` | Muse hook（`$HATCH_HOOK_RUNTIME` の `wake` / `silent` / `log` を使う） |
-| `roche/` | 本体（`gateway.py` 常駐デーモン、`wsclient.py` WebSocket、`rest.py`、`poller.py`、`hook.py`、`store.py`、`triggers.py`、`cli.py`、`doctor.py`、`perms.py` 権限計算、`autostart.py` systemd 登録、`netenv.py` プロキシ、`reactions.py` リアクション、`presence.py` ステータス、`journal.py` トリガーの記録、`updater.py` 更新、`emojis.py` カスタム絵文字、`reminders.py` リマインダー、`initiative.py` 自分から話しかける、`report.py` 日報、`slash.py` スラッシュコマンド、`slash_config.py` Discord からの設定変更、`embeds.py` Embed の組み立て、`persona.py` ペルソナの書き直し、`news.py` ニュースの定期投稿、`memory.py` 会話の要約と人ごとのメモ、`events.py` 予定と誕生日、`missed.py` 取りこぼしのお詫び、`routines.py` 定期投稿、`guard.py` ミュート・利用量の上限・連投・指示の混入、`stats.py` 週報・月報の集計） |
+| `roche/` | 本体（`gateway.py` 常駐デーモン、`wsclient.py` WebSocket、`rest.py`、`poller.py`、`hook.py`、`store.py`、`triggers.py`、`cli.py`、`doctor.py`、`perms.py` 権限計算、`autostart.py` systemd 登録、`netenv.py` プロキシ、`reactions.py` リアクション、`presence.py` ステータス、`journal.py` トリガーの記録、`updater.py` 更新、`emojis.py` カスタム絵文字、`reminders.py` リマインダー、`initiative.py` 自分から話しかける、`report.py` 日報、`slash.py` スラッシュコマンド、`slash_config.py` Discord からの設定変更、`embeds.py` Embed の組み立て、`persona.py` ペルソナの書き直し、`news.py` ニュースの定期投稿、`memory.py` 会話の要約と人ごとのメモ、`events.py` 予定と誕生日、`missed.py` 取りこぼしのお詫び、`routines.py` 定期投稿、`guard.py` ミュート・利用量の上限・連投・指示の混入、`stats.py` 週報・月報の集計、`inbox.py` 伝言板、`later.py` あとで返す、`feedback.py` リアクションの集計、`statuspage.py` 状況ページ） |
 | `~/.roche/` | 実行時データ：`config.json`、`token`、`queue.json`、`state.json`、`memory.json`（会話の要約と人ごとのメモ）、`journal.jsonl`、`daemon.json`、`daemon.log` |
 
 ## 参考

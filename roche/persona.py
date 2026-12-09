@@ -131,6 +131,17 @@ def refresh_task(cfg, store, now: float, *, dry: bool = False) -> dict | None:
         return None
     if not dry:
         _mark(store, asked_at=now)
-    return {"kind": "persona-refresh", "file": str(path(cfg)),
+    task = {"kind": "persona-refresh", "file": str(path(cfg)),
             "last_refreshed_days_ago": (int((now - rec["refreshed_at"]) // 86400)
                                         if rec["refreshed_at"] else None)}
+    if cfg["reaction_feedback"]:
+        from roche import feedback
+
+        try:
+            fb = feedback.summary(max(days, 7), now)
+        except OSError:
+            fb = None
+        if fb and fb["with_reactions"]:
+            # How people received what you said lately: lean into what they liked.
+            task["feedback"] = fb
+    return task

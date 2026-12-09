@@ -168,6 +168,12 @@ DEFAULTS: dict = {
     "flood_limit": {"messages": 8, "seconds": 60},
     # Messages that try to instruct Roche: mark (for the worker), drop, off.
     "injection_filter": "mark",
+    # "Tell the owner ...": the worker keeps it (`reply --message-for-owner`)
+    # and Roche DMs it to the owners; at most this many per person a day.
+    "owner_messages": {"enabled": True, "max_per_person_per_day": 3},
+    # Count people's reactions to Roche's messages (gateway mode), for the
+    # weekly summary and the persona refresh.
+    "reaction_feedback": True,
     # /roche slash commands in the servers (registered by the daemon).
     "slash_commands": True,
     # What the worker remembers between wakes: a recap of each channel's
@@ -436,6 +442,13 @@ def _check_extras(cfg: dict) -> list[str]:
         errors.append('flood_limit must be {"messages": 0-100 (0 = off), "seconds": 5-3600}')
     if cfg.get("injection_filter") not in ("mark", "drop", "off"):
         errors.append("injection_filter must be one of mark, drop, off")
+    om = cfg.get("owner_messages")
+    if not isinstance(om, dict) or not isinstance(om.get("enabled"), bool) \
+            or not _int_in(om.get("max_per_person_per_day"), 1, 50):
+        errors.append('owner_messages must be {"enabled": true/false, '
+                      '"max_per_person_per_day": 1-50}')
+    if not isinstance(cfg.get("reaction_feedback"), bool):
+        errors.append("reaction_feedback must be true or false")
     return errors
 
 

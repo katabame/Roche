@@ -235,7 +235,15 @@ def _send_parts(cfg, client, channel_id, text, *, reply_to=None, nonce_base=None
         sent.append(str(msg["id"]))
     with Store().transaction() as tx:
         tx.remember_sent(channel_id, sent)
+    _remember_for_feedback(cfg, channel_id, sent, parts)
     return sent
+
+
+def _remember_for_feedback(cfg, channel_id, sent: list[str], parts: list[str]) -> None:
+    if cfg["reaction_feedback"]:
+        from roche import feedback
+
+        feedback.remember(channel_id, list(zip(sent, parts)))
 
 
 def _send_slash(cfg, client, item, text, *, files=None, poll=None,
@@ -270,6 +278,7 @@ def _send_slash(cfg, client, item, text, *, files=None, poll=None,
         sent.append(str(slash.followup(client, item, {"poll": poll})["id"]))
     with Store().transaction() as tx:
         tx.remember_sent(item["channel_id"], sent)
+    _remember_for_feedback(cfg, item["channel_id"], sent, parts or [first])
     return sent
 
 
@@ -317,6 +326,7 @@ def cmd_reply(cfg, args):
     keep_events = _events_request(cfg, args, item)
     components = _buttons_request(cfg, args)
     thread = _thread_request(cfg, args, item)
+    for_owner, get_back = _owner_and_later_request(cfg, store, args, item)
     if item["kind"] == "news" and not getattr(args, "followup", False):
         from roche import news
 
@@ -338,6 +348,11 @@ def cmd_reply(cfg, args):
         else:
             channel_id, reply_to = item["channel_id"], (
                 None if item["kind"] in POSTED_KINDS else item["message_id"])
+            if item["kind"] == "later":
+                reply_to = item.get("origin_message_id")
+                uid = (item.get("author") or {}).get("id")
+                if not reply_to and uid and f"<@{uid}>" not in text:
+                    text = f"<@{uid}> {text}"
             if thread:
                 thread_note = _open_thread(client, item, thread)
                 if thread_note.get("thread_id"):
@@ -383,6 +398,20 @@ def cmd_reply(cfg, args):
     res = {"status": "sent", "channel_id": item["channel_id"], "message_ids": sent,
            "files": [f[0] for f in files]}
     res.update(thread_note)
+    if get_back:
+        from roche import later
+
+        later.add(store, item, get_back[0], get_back[1], text)
+        res["later"] = _local(cfg, get_back[0])
+    if for_owner:
+        from roche import inbox
+
+        try:
+            msg = inbox.add(cfg, item, for_owner)
+            res["message_for_owner"] = {"id": msg["id"],
+                                        "delivered_to": inbox.deliver(cfg, client, msg)}
+        except OSError as e:
+            res["message_for_owner_failed"] = str(e)
     if components:
         res["buttons"] = [b["label"] for b in components[0]["components"]]
     if keep_events:
@@ -429,6 +458,57 @@ def cmd_news_check(cfg, args):
          "remembered": len(news.recent_stories(rec, time.time())),
          "note": "score 1.0 = same link; the words alone can miss a story retold "
                  "differently, so also compare with posted_stories yourself"})
+
+
+def _owner_and_later_request(cfg, store, args, item):
+    """--message-for-owner and --later of a reply, checked before sending."""
+    from roche import inbox, later
+
+    try:
+        for_owner = inbox.check(cfg, item, getattr(args, "message_for_owner", None))
+        get_back = later.check(cfg, store, item, getattr(args, "later", None),
+                               getattr(args, "later_note", None))
+    except (inbox.InboxRefused, later.LaterRefused) as e:
+        raise Usage(str(e)) from None
+    return for_owner, get_back
+
+
+def cmd_inbox(cfg, args):
+    """Messages people left for the owner."""
+    from roche import inbox
+
+    if args.clear:
+        with Store().transaction() as tx:
+            n = len(tx.state.pop("inbox", None) or [])
+        out({"status": "cleared", "messages": n})
+        return 0
+    since = 0 if args.all else time.time() - args.days * 86400
+    out([{"id": m["id"], "at": _local(cfg, m["at"]), "from": m["from"], "where": m["where"],
+          "text": m["text"], "link": m.get("link"), "delivered": bool(m.get("delivered_to"))}
+         for m in inbox.listing(Store().read().state, since)])
+    return 0
+
+
+def cmd_feedback(cfg, args):
+    """How people reacted to Roche's messages."""
+    from roche import feedback
+
+    out(feedback.summary(args.days, top=args.top))
+    return 0
+
+
+def cmd_status_page(cfg, args):
+    """The status page: one HTML file, written or DMed to the owners."""
+    from roche import statuspage
+
+    html = statuspage.build(cfg)
+    path = Path(os.path.expanduser(args.out)) if args.out else config.home() / "status.html"
+    config.atomic_write(path, html)
+    res = {"file": str(path), "bytes": len(html.encode())}
+    if args.send:
+        res["sent_to"] = statuspage.send(cfg, client_for(cfg), html)
+    out(res)
+    return 0
 
 
 def _events_request(cfg, args, item) -> list[dict]:
@@ -1495,6 +1575,21 @@ def build_parser() -> argparse.ArgumentParser:
                     help="move a long talk into a new thread from the trigger")
     sp.add_argument("--button", action="append", metavar="LABEL",
                     help="add a button people can press to answer (up to 5)")
+    sp.add_argument("--message-for-owner", metavar="TEXT",
+                    help="the author asked to pass this on to the owner: Roche DMs it")
+    sp.add_argument("--later", metavar="WHEN",
+                    help="this reply is a first answer: hand the question back then (5m, 2h)")
+    sp.add_argument("--later-note", metavar="TEXT", help="with --later: what to do then")
+    sp = add("inbox", cmd_inbox, "messages people left for the owner")
+    sp.add_argument("--days", type=float, default=7)
+    sp.add_argument("--all", action="store_true")
+    sp.add_argument("--clear", action="store_true")
+    sp = add("feedback", cmd_feedback, "how people reacted to Roche's messages")
+    sp.add_argument("--days", type=float, default=7)
+    sp.add_argument("--top", type=int, default=5)
+    sp = add("status-page", cmd_status_page, "write the status page (HTML), or --send it")
+    sp.add_argument("--out", metavar="PATH", help="where to write it (default ~/.roche/status.html)")
+    sp.add_argument("--send", action="store_true", help="DM it to the owners as a file")
     sp = add("events", cmd_events, "plans and birthdays Roche keeps")
     sp.add_argument("--user", metavar="ID")
     sp.add_argument("--cancel", metavar="EVENT_ID")

@@ -127,6 +127,18 @@ def build_embed(cfg, since: float, now: float | None = None) -> dict:
         fields.append(embeds.field("🎭 ペルソナ", f"書き直しました（+{last.get('added', 0)}"
                                                  f" / -{last.get('removed', 0)} 行）。"
                                                  "`roche persona history` で前の版", inline=False))
+    from roche import inbox
+
+    left = inbox.listing(snap, since)
+    if left:
+        fields.append(embeds.field(f"📮 伝言（{len(left)}件）", "\n".join(
+            f"・{m['from']['name'] or m['from']['id']}: {m['text'][:80]}" for m in left[-5:])
+            + ("\n`roche inbox` で全部" if len(left) > 5 else ""), inline=False))
+    promised = sum(1 for r in rows if r["event"] == "later-set")
+    if promised:
+        fields.append(embeds.field("⏳ あとで返す約束", f"{promised}件（今待っているもの "
+                                                     f"{len(snap.get('later') or [])}件）",
+                                   inline=False))
     doc = snap.get("doctor") or {}
     if doc.get("at") and doc["at"] >= since - 86400:
         probs = doc.get("problems") or []
@@ -271,6 +283,23 @@ def build_summary(cfg, period: str, now: float | None = None) -> dict:
                                    inline=False))
     if cur["wakes"]:
         fields.append(embeds.field("🔋 Muse を起こした回数", f"{cur['wakes']}回", inline=False))
+    if cfg["reaction_feedback"]:
+        from roche import feedback
+
+        fb = feedback.summary(len(cur_dates), now)
+
+        def lines(rows):
+            return "\n".join(f"「{r['text'][:60]}」 " + " ".join(
+                f"{e}{n}" for e, n in sorted(r["reactions"].items(), key=lambda kv: -kv[1])[:4])
+                for r in rows)
+        if fb["liked"]:
+            fields.append(embeds.field("😂 喜ばれた発言", lines(fb["liked"]), inline=False))
+        if fb["disliked"]:
+            fields.append(embeds.field("🤔 いまいちだった発言", lines(fb["disliked"]), inline=False))
+        if fb["reactions"]:
+            fields.append(embeds.field("💬 Roche の発言へのリアクション",
+                                       f"{fb['reactions']}個（{fb['with_reactions']} / "
+                                       f"{fb['messages']}件の発言に）", inline=False))
     return embeds.make(title, "期間中のまとめです。", fields=fields, color="roche",
                        footer=f"Roche {__version__}", timestamp=now)
 

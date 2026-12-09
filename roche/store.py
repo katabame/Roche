@@ -36,10 +36,11 @@ MERGEABLE = ("mention", "reply", "channel", "dm")
 POSTED_KINDS = ("initiative", "news", "event", "routine", "missed")
 # Items answered through a Discord interaction (its token).
 INTERACTION_KINDS = ("slash", "button")
-# Items with no person's message on Discord to react or refer to.
-NO_MESSAGE_KINDS = INTERACTION_KINDS + POSTED_KINDS
+# Items with no person's message on Discord to react or refer to
+# ("later": a question handed back; the answer replies to the original).
+NO_MESSAGE_KINDS = INTERACTION_KINDS + POSTED_KINDS + ("later",)
 # Items from people that, dropped unanswered, are apologised for later.
-PEOPLE_KINDS = ("mention", "reply", "channel", "dm", "slash", "button")
+PEOPLE_KINDS = ("mention", "reply", "channel", "dm", "slash", "button", "later")
 MISSED_KEEP = 10  # per channel
 TYPING_FRESH = 10.0  # Discord repeats TYPING_START about every 8-10 s
 

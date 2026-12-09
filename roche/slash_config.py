@@ -6,6 +6,7 @@
 /roche-config presence [text] [type] [status] [for] [clear]
 /roche-config mute [for] [off]      silence Roche for a while
 /roche-config style [text]          extra persona lines for this channel
+/roche-config page                  the status page, as an HTML file
 
 Only users in ``owner_ids`` may use it (Discord also shows it only to
 server admins by default), every answer is visible to them alone, and
@@ -72,6 +73,9 @@ SETTINGS = [
     ("summary_report.weekday", "週報の曜日（mon〜sun）"),
     ("summary_report.time", "週報・月報の時刻（21:00）"),
     ("doctor_daily", "毎日の自動点検（true / false）"),
+    ("owner_messages.enabled", "持ち主への伝言を預かる（true / false）"),
+    ("owner_messages.max_per_person_per_day", "1人が1日に残せる伝言の数"),
+    ("reaction_feedback", "Roche の発言へのリアクションを数える（true / false）"),
 ]
 SETTING_NAMES = [k for k, _ in SETTINGS]
 VALUE_LIMIT = 300
@@ -110,6 +114,7 @@ COMMAND = {
          "options": [
             {"type": 3, "name": "for", "description": "この時間だけ（30m、2h、1d）", "max_length": 10},
             {"type": 5, "name": "off", "description": "ミュートをやめる"}]},
+        {"type": 1, "name": "page", "description": "状況ページ（HTML ファイル）を受け取る"},
         {"type": 1, "name": "style", "description": "このチャンネルでの話し方を足す（空で消す）",
          "options": [
             {"type": 3, "name": "text", "description": "例: ここでは丁寧に、短めに",
@@ -201,6 +206,8 @@ GROUPS = [
     ("🎂 予定・取りこぼし・スレッド", ("events.enabled", "events.followup_time",
                                     "events.birthday_time", "events.max_per_user",
                                     "missed_apology", "threads.enabled", "threads.after_messages")),
+    ("📮 伝言・反応", ("owner_messages.enabled", "owner_messages.max_per_person_per_day",
+                     "reaction_feedback")),
     ("🛡️ 上限・連投・指示の混入", ("daily_wake_limit", "flood_limit.messages", "flood_limit.seconds",
                                  "injection_filter")),
     ("📋 日報・その他", ("daily_report.enabled", "daily_report.time", "summary_report.weekly",

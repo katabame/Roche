@@ -33,7 +33,7 @@ Roche は Muse（muse.ai）のカスタムコネクタです。Muse の VM に�
 - `roche/journal.py`：トリガーの行方を `journal.jsonl`（mode 600）に記録し、`roche trace` で表示。
 - `roche/embeds.py`：Roche 自身が送るもの（日報、更新の知らせ、リマインダー、スラッシュコマンドの答え）は Embed にする。`embeds.send` は「埋め込みリンク」権限がないとテキストに切り替える。Muse ワーカーの返信は会話なので普通のメッセージのまま。
 - `roche/cli.py`：ワーカーと持ち主が使うコマンドすべて。`reply` は1トリガーに1回だけ。
-- 項目の種類（`kind`）：人の発言から来る `mention`・`reply`・`dm`・`channel`・`slash`（`/roche talk`）と、`button`（ボタンの押下）と、Roche が自分で作る `initiative`・`news`・`event`・`routine`・`missed`。種類の分類は `store.py` にまとめてある：`NO_MESSAGE_KINDS`（リアクション・返信先なし）、`POSTED_KINDS`（返信ではなく普通の投稿）、`INTERACTION_KINDS`（interaction の token で答える）、`PEOPLE_KINDS`（期限切れになったらお詫びの対象）、`MERGEABLE`。新しい種類を足すときは、これらと `guard.admit`、日報・`stats.py` の数え方を見直す。
+- 項目の種類（`kind`）：人の発言から来る `mention`・`reply`・`dm`・`channel`・`slash`（`/roche talk`）と、`button`（ボタンの押下）、`later`（あとで返す約束の質問。答えは元の発言への返信）と、Roche が自分で作る `initiative`・`news`・`event`・`routine`・`missed`。種類の分類は `store.py` にまとめてある：`NO_MESSAGE_KINDS`（リアクション・返信先なし）、`POSTED_KINDS`（返信ではなく普通の投稿）、`INTERACTION_KINDS`（interaction の token で答える）、`PEOPLE_KINDS`（期限切れになったらお詫びの対象）、`MERGEABLE`。新しい種類を足すときは、これらと `guard.admit`、日報・`stats.py` の数え方を見直す。
 - 記憶：`memory.py`（`~/.roche/memory.json`、チャンネルの要約と人ごとのメモ。DM で聞いたメモはその人との DM でしか出さない）。
 - スラッシュコマンド：`slash.py`（`/roche`）と `slash_config.py`（`/roche-config`、持ち主だけ）。コマンドの定義を変えるとハッシュが変わり、デーモンが各サーバーに登録し直す。
 - `journal.py` にトリガー以外の出来事を記録するときは `reminder-`・`report-`・`config-`・`persona-` のような接頭辞を付け、`journal.traces` の除外に足す（`roche trace` に混ざらないように）。
