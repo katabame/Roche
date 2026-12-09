@@ -56,7 +56,8 @@ def build_embed(cfg, since: float, now: float | None = None) -> dict:
     for s in starts:
         reasons[s.get("reason")] = reasons.get(s.get("reason"), 0) + 1
     local = presence.local_now(cfg, now)
-    triggers = sum(1 for r in rows if r["event"] == "queued" and r.get("kind") != "initiative")
+    triggers = sum(1 for r in rows if r["event"] == "queued"
+                   and r.get("kind") not in ("initiative", "news"))
     fields = [
         embeds.field("💬 呼びかけ", f"{triggers}件"),
         embeds.field("✉️ 返信", f"{count.get('replied', 0)}件"),
@@ -68,6 +69,9 @@ def build_embed(cfg, since: float, now: float | None = None) -> dict:
     ini = sum(1 for r in rows if r["event"] == "queued" and r.get("kind") == "initiative")
     if ini:
         fields.append(embeds.field("🗣️ 自分から話しかけた", f"{ini}回"))
+    news_rounds = sum(1 for r in rows if r["event"] == "queued" and r.get("kind") == "news")
+    if news_rounds:
+        fields.append(embeds.field("📰 ニュース", f"{news_rounds}回"))
     if totals:
         fields.append(embeds.field("⏱️ 返信までの時間",
                                    f"中央値 {statistics.median(totals):.1f}秒（最長 {max(totals):.0f}秒）",

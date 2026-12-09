@@ -75,7 +75,7 @@ class Tx:
             self.queue.remove(item)
         # (Not for slash / initiative items: no Discord message to react to.)
         if item is not None and item.get("channel_id") \
-                and item.get("kind") not in ("slash", "initiative"):
+                and item.get("kind") not in ("slash", "initiative", "news"):
             # Where recent triggers were, so `roche react` still works after
             # the reply (the last SETTLED_KEEP of them).
             settled = self.state.setdefault("settled", {})

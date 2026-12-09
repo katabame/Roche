@@ -38,7 +38,7 @@ Roche は Muse（muse.ai）のカスタムコネクタです。Muse の VM に�
 Muse VM と同じ Python 3.12 で流す（手元の `python3` は 3.15 なので、3.13 以降の機能を誤って使っても気づけない）。3.12 は uv で入れてある（`uv python install 3.12`）。
 
 ```bash
-cd tests && uv run --no-project --python 3.12 python -W ignore -m unittest test_core test_gateway test_attachments test_speed test_autostart test_network test_reactions test_presence test_trace test_update test_review test_features test_memory test_slash_config test_embeds test_persona
+cd tests && uv run --no-project --python 3.12 python -W ignore -m unittest test_core test_gateway test_attachments test_speed test_autostart test_network test_reactions test_presence test_trace test_update test_review test_features test_memory test_slash_config test_embeds test_persona test_news
 ```
 
 - 全体で約90秒。Bash のタイムアウトを長めにするか、バックグラウンドで実行する。

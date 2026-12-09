@@ -108,6 +108,13 @@ def _side_jobs(cfg, store: Store, now: float) -> None:
     except Exception as e:  # noqa: BLE001
         log.info("initiative skipped: %s", e)
     try:
+        from roche import news
+
+        if news.maybe_queue(cfg, store, now):
+            log.info("queued a news round")
+    except Exception as e:  # noqa: BLE001
+        log.info("news skipped: %s", e)
+    try:
         if report.due(cfg, store.read().state, now):
             report.mark_sent(cfg, store, now)  # marked first: never twice
             daemon.spawn_cli("report", "--send", "--since-mark")

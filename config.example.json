@@ -82,5 +82,16 @@
   "slash_commands": true,
   "memory": true,
   "memory_recap_days": 7,
-  "memory_notes_max": 20
+  "memory_notes_max": 20,
+  "news": {
+    "enabled": false,
+    "channel_id": "",
+    "topics": "",
+    "every_minutes": 60,
+    "from": "08:00",
+    "to": "23:00",
+    "times": [],
+    "max_items": 3
+  },
+  "persona_refresh_days": 1
 }

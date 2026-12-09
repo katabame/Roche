@@ -137,6 +137,7 @@ roche config set slash_commands true       # /roche talk, /roche status, /roche 
 roche config set memory true               # recaps of each channel and notes about people
 roche config set memory_recap_days 7       # a recap older than this is forgotten
 roche config set persona_refresh_days 1    # the worker rewrites the persona this often (0 = never)
+roche config set news '{"enabled": true, "channel_id": "", "topics": "space and tech", "every_minutes": 60, "from": "08:00", "to": "23:00", "times": [], "max_items": 3}'   # scheduled news, researched and written by the worker
 roche restart                              # only after mode / auth / bot_user_id / application_id (the daemon reloads the rest itself)
 ```
 

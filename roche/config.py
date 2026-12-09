@@ -123,6 +123,18 @@ DEFAULTS: dict = {
         "to": "22:00",
         "max_per_day": 2,
     },
+    # Scheduled news: the worker looks up the latest news on ``topics``
+    # with its own tools and posts it (off unless enabled).
+    "news": {
+        "enabled": False,
+        "channel_id": "",        # "" = the first trigger channel
+        "topics": "",            # what news, in words ("" = the day's main news)
+        "every_minutes": 60,     # a post every N minutes between from and to...
+        "from": "08:00",
+        "to": "23:00",
+        "times": [],             # ...or only at these local times ("09:00")
+        "max_items": 3,          # stories per post
+    },
     # A summary of the day for the owners, by DM.
     "daily_report": {"enabled": True, "time": "22:00"},
     # /roche slash commands in the servers (registered by the daemon).
@@ -275,6 +287,28 @@ def validate(cfg: dict) -> list[str]:
             v = ini.get(k)
             if not isinstance(v, int) or isinstance(v, bool) or not lo <= v <= hi:
                 errors.append(f"initiative.{k} must be an integer from {lo} to {hi}")
+    news = cfg.get("news")
+    if not isinstance(news, dict):
+        errors.append("news must be an object")
+    else:
+        if not isinstance(news.get("enabled"), bool):
+            errors.append("news.enabled must be true or false")
+        cid = news.get("channel_id")
+        if not isinstance(cid, str) or (cid and not SNOWFLAKE.match(cid)):
+            errors.append("news.channel_id must be a Discord id as a string, or \"\"")
+        if not isinstance(news.get("topics"), str) or len(news.get("topics") or "") > 300:
+            errors.append("news.topics must be text of at most 300 characters")
+        for k in ("from", "to"):
+            if not presence.CLOCK.match(str(news.get(k, ""))):
+                errors.append(f"news.{k} must be a time like 08:00")
+        times = news.get("times")
+        if not isinstance(times, list) or len(times) > 24 \
+                or not all(isinstance(t, str) and presence.CLOCK.match(t) for t in times):
+            errors.append('news.times must be a list of times like ["09:00", "21:00"]')
+        for k, lo, hi in (("every_minutes", 15, 1440), ("max_items", 1, 10)):
+            v = news.get(k)
+            if not isinstance(v, int) or isinstance(v, bool) or not lo <= v <= hi:
+                errors.append(f"news.{k} must be an integer from {lo} to {hi}")
     rep = cfg.get("daily_report")
     if not isinstance(rep, dict) or not isinstance(rep.get("enabled"), bool) \
             or not presence.CLOCK.match(str(rep.get("time", ""))):

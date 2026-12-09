@@ -265,7 +265,8 @@ def _send_slash(cfg, client, item, text, *, files=None, poll=None) -> list[str]:
     return sent
 
 
-NO_MESSAGE_KINDS = ("slash", "initiative")  # no Discord message to react or refer to
+NO_MESSAGE_KINDS = ("slash", "initiative", "news")  # no Discord message to react or refer to
+POSTED_KINDS = ("initiative", "news")  # Roche's own posts, not replies to anyone
 
 
 def _poll_request(args) -> dict | None:
@@ -312,7 +313,7 @@ def cmd_reply(cfg, args):
         else:
             sent = _send_parts(
                 cfg, client, item["channel_id"], text,
-                reply_to=None if item["kind"] == "initiative" else item["message_id"],
+                reply_to=None if item["kind"] in POSTED_KINDS else item["message_id"],
                 nonce_base=item["message_id"], files=files, poll=poll)
     except rest.DiscordError as e:
         if getattr(e, "sent", None):
@@ -345,6 +346,10 @@ def cmd_reply(cfg, args):
         from roche import initiative
 
         initiative.remember_opener(store, sent)
+    if item["kind"] == "news":
+        from roche import news
+
+        news.remember_post(store, text)
     res = {"status": "sent", "channel_id": item["channel_id"], "message_ids": sent,
            "files": [f[0] for f in files]}
     if poll:
@@ -403,7 +408,7 @@ def cmd_skip(cfg, args):
 
             if slash.usable(item):
                 slash.delete_original(client_for(cfg), item)
-        elif item["kind"] != "initiative":
+        elif item["kind"] not in POSTED_KINDS:
             reactions.unacknowledge(cfg, client_for(cfg), item)
     res = {"status": "skipped" if item else "not-queued", "message_id": args.message_id,
            "reason": " ".join(args.reason or [])}
@@ -564,8 +569,8 @@ def cmd_remind(cfg, args):
 
     store = Store()
     item = queued(store, args.message_id)
-    if item["kind"] == "initiative":
-        raise Usage("an initiative has no person to remind")
+    if item["kind"] in POSTED_KINDS:
+        raise Usage(f"a {item['kind']} item has no person to remind")
     text = read_text(args.text)
     try:
         rem = reminders.add(store, cfg, item, args.when, text)
