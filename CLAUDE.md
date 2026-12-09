@@ -21,16 +21,22 @@ Roche は Muse（muse.ai）のカスタムコネクタです。Muse の VM に�
 - 外への通信は HTTP プロキシ `hatch-egress-proxy:3128` 経由のみ（TLS 傍受あり。CA は `/run/hatch/egress-tls/ca-bundle.pem`）。`roche/netenv.py` が扱う。
 - UDP は使えない（EPERM）。音声通話・Music Bot は不可。
 - VM 再起動で `/etc` が消える。systemd ユニットは hook が再登録する（`hook._heal_autostart`）。
+- Muse は別の VM に切り替えることがある。新しい VM は先に起動して待機し、ホームと hook が使えるようになるのは後（2026-12-08 の例では前の VM の停止から約10分）。その間は Roche 側からは何もできない。オフラインの内訳は `roche status` の `recent_starts[].offline_split` で分かる（hook がその VM で初めて動いた時刻 `boot_seen` と、起動を頼んだ主体 `launch_request` から計算）。
 - Python は 3.12.3。systemd とパスワードなし sudo は使える。
 
 ## 構成
 
-- `hooks/discord-wake.sh` → `roche hook-tick`：キューを見て Muse を起こす（wake）か黙る（silent）。wake の payload に items、guide（`WORKER.md`）、persona、emojis、alerts などを入れる。hook は決してネットワーク待ちで止まらないこと（重い処理は `daemon.spawn_cli` でバックグラウンドへ）。
+- `hooks/discord-wake.sh` → `roche hook-tick`：キューを見て Muse を起こす（wake）か黙る（silent）。wake の payload に items、tasks、guide（`WORKER.md`）、persona、emojis、alerts などを入れる。hook は決してネットワーク待ちで止まらないこと（重い処理は `daemon.spawn_cli` でバックグラウンドへ）。
+- hook の副作業（`hook._side_jobs`）：話しかけ（`initiative.py`）、ニュースの回（`news.py`）、日報（`report.py`、`roche report --send` を spawn）、rest モードのリマインダー。ペルソナの書き直し（`persona.py`）は呼びかけのない wake にだけ `tasks` として渡す。返信を遅らせる処理を hook に足さない。
 - 2つのモード：`gateway`（`roche/gateway.py` の常駐デーモン、既定）と `rest`（hook 内で `poller.py` が定期取得）。
 - `roche/store.py`：`~/.roche` の `queue.json` と `state.json` を flock のトランザクションで読み書き。ファイル書き込みは `config.atomic_write`。
 - `roche/journal.py`：トリガーの行方を `journal.jsonl`（mode 600）に記録し、`roche trace` で表示。
 - `roche/embeds.py`：Roche 自身が送るもの（日報、更新の知らせ、リマインダー、スラッシュコマンドの答え）は Embed にする。`embeds.send` は「埋め込みリンク」権限がないとテキストに切り替える。Muse ワーカーの返信は会話なので普通のメッセージのまま。
 - `roche/cli.py`：ワーカーと持ち主が使うコマンドすべて。`reply` は1トリガーに1回だけ。
+- 項目の種類（`kind`）：人の発言から来る `mention`・`reply`・`dm`・`channel`・`slash`（`/roche talk`）と、Roche が自分で作る `initiative`・`news`。Discord 上に元の発言がない種類は `cli.NO_MESSAGE_KINDS`（リアクション・返信先なし）、Roche 自身の投稿は `cli.POSTED_KINDS`（返信ではなく普通の投稿）。新しい種類を足すときは、この2つと `Tx.settle` の除外リスト、`store.MERGEABLE`、日報の数え方を見直す。
+- 記憶：`memory.py`（`~/.roche/memory.json`、チャンネルの要約と人ごとのメモ。DM で聞いたメモはその人との DM でしか出さない）。
+- スラッシュコマンド：`slash.py`（`/roche`）と `slash_config.py`（`/roche-config`、持ち主だけ）。コマンドの定義を変えるとハッシュが変わり、デーモンが各サーバーに登録し直す。
+- `journal.py` にトリガー以外の出来事を記録するときは `reminder-`・`report-`・`config-`・`persona-` のような接頭辞を付け、`journal.traces` の除外に足す（`roche trace` に混ざらないように）。
 - ドキュメントの役割：`WORKER.md`（Muse ワーカー向け指示、英語）、`CONNECTOR.md`（コネクタの説明、英語）、`SETUP.md`、`README.md`（持ち主向け、日本語）、`skill/SKILL.md`。設定キーを足したら `config.DEFAULTS`、検証、`config.example.json`、README/CONNECTOR を揃え、デーモンは config.json の変更を自分で読み直す（`Gateway._reload_config`）ので、起動時にしか読まないキーだけ `cli.RESTART_KEYS` に入れる。Discord から変えてよい設定は `slash_config.SETTINGS` と `GROUPS` に入れる（設定名はオートコンプリートなので件数の上限はない）。token・mode・owner_ids・guild_ids は決して入れない。
 
 ## テスト
@@ -41,6 +47,6 @@ Muse VM と同じ Python 3.12 で流す（手元の `python3` は 3.15 なので
 cd tests && uv run --no-project --python 3.12 python -W ignore -m unittest test_core test_gateway test_attachments test_speed test_autostart test_network test_reactions test_presence test_trace test_update test_review test_features test_memory test_slash_config test_embeds test_persona test_news
 ```
 
-- 全体で約90秒。Bash のタイムアウトを長めにするか、バックグラウンドで実行する。
+- 全体で約2分（200件余り）。Bash のタイムアウトを長めにするか、バックグラウンドで実行する。
 - テストファイルを足したら、上の一覧を `bin/install.sh` と `README.md` にも足す。
 - 非同期・スレッドが絡む変更は何度か繰り返し流し、まれに起きる失敗を見逃さない（過去にステータス書き込みや絵文字保存の順序の競合が見つかっている）。
