@@ -69,6 +69,7 @@ EOF
 roche reply <message_id> --poll "<question>" --option "<A>" --option "<B>" - <<'EOF'
 <the reply, with a poll (2-10 options, --poll-hours 1-768, --poll-multi)>
 EOF
+roche news-check "<the story in a few words>" --url <link>   # a news item: posted in the last 3 days already?
 roche react <message_id> <emoji>
 roche skip <message_id> "<reason>"
 roche edit <own message_id> -        # fix one of Roche's own messages (text from stdin)
@@ -85,6 +86,8 @@ roche persona keep | history | restore <n>
 roche memory forget --user <id> [--note <id>] | --channel <id> | --all
 roche queue
 ```
+
+- For a `news` item, `reply` refuses (sends nothing, the item stays open) a post repeating a story from the last 3 days: same link, or nearly the same words. Find other stories, skip, or mark a real follow-up with `--followup`.
 
 - `reply` only answers an open trigger from the queue, in its own channel, threaded under it, and only once. It pings users only, never roles, `@everyone` or `@here`.
 

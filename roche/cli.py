@@ -307,6 +307,19 @@ def cmd_reply(cfg, args):
             raise Usage(f"at most {reactions.MAX_PER_REPLY} reactions per reply")
     files = load_files(args.file, getattr(client.auth, "token", None))
     text = read_text(args.text, optional=bool(files) or bool(poll))
+    if item["kind"] == "news" and not getattr(args, "followup", False):
+        from roche import news
+
+        again = news.repeats(store.read().state.get("news") or {}, text)
+        if again:
+            journal.record("news-repeat", item["message_id"],
+                           story=journal.snippet(again[0]["story"]), stories=len(again))
+            out({"status": "refused", "reason": "already posted", "repeats": again,
+                 "hint": "Nothing was sent. These stories were posted in an earlier round "
+                         "(maybe from another source): find other stories and reply again, "
+                         "or skip if there are none. Only if a story brings real new facts, "
+                         "reply with --followup and say what is new."})
+            return 1
     try:
         if item["kind"] == "slash":
             sent = _send_slash(cfg, client, item, text, files=files, poll=poll)
@@ -372,6 +385,22 @@ def cmd_reply(cfg, args):
         res.update(_apply_mood(cfg, mood))
     out(res)
     return 0
+
+
+def cmd_news_check(cfg, args):
+    from roche import news
+
+    rec = Store().read().state.get("news") or {}
+    text = " ".join(args.text or [])
+    if not text.strip() and not args.url:
+        raise Usage("give the story in a few words, and --url if you have its link")
+    found = news.matches(rec, text, args.url)
+    out({"posted_already": any(m["same"] for m in found),
+         "similar": [{"at": _local(cfg, m["at"]), "text": m["text"], "url": m.get("url"),
+                      "score": m["score"], "same": m["same"]} for m in found[:5]],
+         "remembered": len(news.recent_stories(rec, time.time())),
+         "note": "score 1.0 = same link; the words alone can miss a story retold "
+                 "differently, so also compare with posted_stories yourself"})
 
 
 def _policy_allows_reactions(cfg) -> None:
@@ -1326,6 +1355,11 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--remind", metavar="WHEN",
                     help="also set a reminder for the person (30m, 21:00, tomorrow 07:30)")
     sp.add_argument("--remind-text", metavar="TEXT", help="what Roche sends then")
+    sp.add_argument("--followup", action="store_true",
+                    help="news: a story posted before, now with real new facts")
+    sp = add("news-check", cmd_news_check, "was this news story posted already?")
+    sp.add_argument("text", nargs="*", help="the story in a few words")
+    sp.add_argument("--url", help="its link")
     sp = add("react", cmd_react, "react to a trigger")
     sp.add_argument("message_id")
     sp.add_argument("emoji")

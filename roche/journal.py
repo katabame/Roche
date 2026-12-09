@@ -88,4 +88,5 @@ def outcome(events: list[dict]) -> str:
             "woken": "with a worker, not answered yet",
             "error": f"failed to take it: {events[-1].get('error', '?')}",
             "reply-failed": f"reply failed: {events[-1].get('error', '?')}",
+            "news-repeat": "refused: repeats a story already posted",
             "merged": f"answered together with {events[-1].get('into', '?')}"}.get(last, last)

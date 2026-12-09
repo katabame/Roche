@@ -47,7 +47,7 @@ class ScheduleTest(RocheTestCase):
                 config.save(dict(config.load_raw(), news=dict(NEWS, **bad)))
 
 
-class RoundTest(RocheTestCase):
+class NewsChannel(RocheTestCase):
     def setUp(self):
         super().setUp()
         set_config(timezone="+09:00", news=dict(NEWS, every_minutes=15, **{"from": "00:00",
@@ -55,6 +55,8 @@ class RoundTest(RocheTestCase):
         with Store().transaction() as tx:
             tx.remember_channel(TRIGGER_CH, "Home #roche", GUILD_ID)
 
+
+class RoundTest(NewsChannel):
     def test_round_is_posted_once_and_remembered(self):
         _, payload = hook.tick(wait=0)
         item = payload["items"][0]
@@ -103,3 +105,77 @@ class RoundTest(RocheTestCase):
         slash_config.handle(config.load(), "set", {"setting": "news.topics",
                                                    "value": "猫のニュース"}, user)
         self.assertEqual(config.load()["news"]["topics"], "猫のニュース")
+
+
+H3 = ("・JAXAのH3ロケット6号機が打ち上げに成功、準天頂衛星みちびきを軌道に投入した "
+      "<https://www.example.jp/news/h3?utm_source=x>")
+H3_AGAIN = ("・H3ロケット6号機の打ち上げが成功し、みちびき後継機が予定の軌道に入ったとJAXAが発表 "
+            "<https://other.example.com/space/123>")
+ARTEMIS = "・NASAのアルテミス2がケネディ宇宙センターで最終リハーサルを終えた <https://nasa.example/a2>"
+
+
+class RepeatTest(NewsChannel):
+    def post_round(self, text, now, *extra):
+        _, payload = hook.tick(wait=0, now=now)
+        item = payload["items"][0]
+        return item, run_cli("reply", item["message_id"], *extra, text)
+
+    def test_stories_are_split_from_a_post(self):
+        text = ("今日の宇宙ニュースだよ！\n" + H3 + "\n\n"
+                "・アルテミス2の最終リハーサルが無事に終わったって。来年の打ち上げが楽しみ\n"
+                "<https://nasa.example/a2/>")
+        got = news.stories(text)
+        self.assertEqual([s["url"] for s in got], ["example.jp/news/h3", "nasa.example/a2"])
+        self.assertTrue(got[0]["text"].startswith("JAXAのH3"))
+        self.assertIn("アルテミス2", got[1]["text"])  # the link alone joins the line before
+
+    def test_same_event_from_another_source_is_refused(self):
+        now = time.time()
+        item, (rc, out, err) = self.post_round("宇宙ニュース！\n" + H3, now)
+        self.assertEqual(rc, 0, err)
+        nxt, (rc, out, _) = self.post_round("続きのニュース！\n" + H3_AGAIN + "\n" + ARTEMIS,
+                                            now + 15 * 60)
+        self.assertEqual(nxt["posted_stories"][0]["url"], "example.jp/news/h3")
+        self.assertEqual(rc, 1)
+        res = json.loads(out)
+        self.assertEqual(res["status"], "refused")
+        self.assertEqual(len(res["repeats"]), 1)
+        self.assertEqual(len(self.fake.posted()), 1)  # nothing sent
+        self.assertIsNotNone(Store().read().find(nxt["message_id"]))  # still open
+        self.assertEqual(journal.traces()[-1]["outcome"],
+                         "refused: repeats a story already posted")
+        # Another story instead: sent.
+        rc, _, err = run_cli("reply", nxt["message_id"], "続きのニュース！\n" + ARTEMIS)
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(len(Store().read().state["news"]["stories"]), 2)
+
+    def test_same_link_and_followup(self):
+        now = time.time()
+        self.post_round("宇宙ニュース！\n" + H3, now)
+        relink = "・全然違う書き方の見出し <https://example.jp/news/h3/#top>"
+        nxt, (rc, _, _) = self.post_round(relink, now + 15 * 60)
+        self.assertEqual(rc, 1)
+        rc, _, err = run_cli("reply", nxt["message_id"], "--followup", relink)
+        self.assertEqual(rc, 0, err)
+
+    def test_news_check(self):
+        now = time.time()
+        self.post_round("宇宙ニュース！\n" + H3, now)
+        rc, out, _ = run_cli("news-check", "H3ロケット6号機の打ち上げ成功、みちびきが軌道へ")
+        res = json.loads(out)
+        self.assertEqual(rc, 0)
+        self.assertTrue(res["similar"])
+        rc, out, _ = run_cli("news-check", "x", "--url", "http://example.jp/news/h3")
+        self.assertTrue(json.loads(out)["posted_already"])
+        rc, out, _ = run_cli("news-check", "アルテミス2の最終リハーサル")
+        self.assertEqual(json.loads(out)["similar"], [])
+        self.assertEqual(run_cli("news-check")[0], 2)
+
+    def test_old_stories_are_forgotten(self):
+        rec = {"stories": [{"at": 0, "text": "古い話", "url": "a.example"}]}
+        news.remember_post(Store(), "new <https://b.example>")
+        with Store().transaction() as tx:
+            tx.state["news"]["stories"] = rec["stories"] + tx.state["news"]["stories"]
+        news.remember_post(Store(), "more <https://c.example>")
+        urls = [s["url"] for s in Store().read().state["news"]["stories"]]
+        self.assertEqual(urls, ["b.example", "c.example"])

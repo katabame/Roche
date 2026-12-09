@@ -31,6 +31,11 @@ if [ -z "$out" ]; then
     silent "no new Discord triggers" '{}'
 fi
 
-title="$(printf '%s\n' "$out" | head -n 1)"
-payload="$(printf '%s\n' "$out" | tail -n +2)"
+# Split without a pipe: `printf | head` can die of SIGPIPE on a large
+# payload, and pipefail would then fail the whole hook.
+title="${out%%$'\n'*}"
+payload=""
+if [[ "$out" == *$'\n'* ]]; then
+    payload="${out#*$'\n'}"
+fi
 wake "$title" "$payload"
