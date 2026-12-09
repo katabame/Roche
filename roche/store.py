@@ -32,6 +32,15 @@ INTERNAL_FIELDS = ("lease_until", "queued_at", "woken_at", "wakes", "created_at"
                    "backfilled", "interaction_token", "application_id")
 # Kinds whose items from one person in one channel are answered together.
 MERGEABLE = ("mention", "reply", "channel", "dm")
+# Items Roche makes itself: posted as normal messages, not replies.
+POSTED_KINDS = ("initiative", "news", "event", "routine", "missed")
+# Items answered through a Discord interaction (its token).
+INTERACTION_KINDS = ("slash", "button")
+# Items with no person's message on Discord to react or refer to.
+NO_MESSAGE_KINDS = INTERACTION_KINDS + POSTED_KINDS
+# Items from people that, dropped unanswered, are apologised for later.
+PEOPLE_KINDS = ("mention", "reply", "channel", "dm", "slash", "button")
+MISSED_KEEP = 10  # per channel
 TYPING_FRESH = 10.0  # Discord repeats TYPING_START about every 8-10 s
 
 
@@ -73,9 +82,9 @@ class Tx:
         item = self.find(message_id)
         if item is not None:
             self.queue.remove(item)
-        # (Not for slash / initiative items: no Discord message to react to.)
+        # (Not for items with no person's message to react to.)
         if item is not None and item.get("channel_id") \
-                and item.get("kind") not in ("slash", "initiative", "news"):
+                and item.get("kind") not in NO_MESSAGE_KINDS:
             # Where recent triggers were, so `roche react` still works after
             # the reply (the last SETTLED_KEEP of them).
             settled = self.state.setdefault("settled", {})
@@ -111,13 +120,30 @@ class Tx:
         self.queue.sort(key=lambda it: int(it["message_id"]))
         return True
 
-    def drop_stale(self, stale_seconds: int, now: float) -> list[dict]:
+    def drop_stale(self, stale_seconds: int, now: float, *, keep_missed: bool = False
+                   ) -> list[dict]:
+        """Drop the items nobody answered in time; with ``keep_missed``,
+        remember people's messages among them, to apologise later."""
         stale = [it for it in self.queue if now - it["queued_at"] > stale_seconds]
         for it in stale:
             self.settle(it["message_id"])
             journal.record("expired", it["message_id"], wakes=it.get("wakes", 0),
                            waited=round(now - it["queued_at"]))
+            if keep_missed and it.get("kind") in PEOPLE_KINDS:
+                self.note_missed(it)
         return stale
+
+    def note_missed(self, it: dict) -> None:
+        missed = self.state.setdefault("missed", {})
+        rows = missed.setdefault(it["channel_id"], [])
+        a = it.get("author") or {}
+        rows.append({"message_id": it["message_id"], "kind": it.get("kind"),
+                     "author": {"id": a.get("id"), "name": a.get("name")},
+                     "content": (it.get("content") or "")[:300],
+                     "created_at": it.get("created_at") or it.get("queued_at"),
+                     "guild_id": it.get("guild_id"), "channel_name": it.get("channel_name"),
+                     "earlier": len(it.get("earlier") or [])})
+        del rows[:-MISSED_KEEP]
 
     # -- several messages, one answer --------------------------------------
     def held(self, it: dict, now: float, cfg) -> bool:

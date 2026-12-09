@@ -117,7 +117,7 @@ class ForgetTest(RocheTestCase):
         nid = people[OWNER_ID]["notes"][0]["id"]
         self.assertEqual(run_cli("memory", "forget", "--user", OWNER_ID, "--note", nid)[0], 0)
         self.assertEqual(run_cli("memory", "forget", "--channel", TRIGGER_CH)[0], 0)
-        self.assertEqual(memory.read(), {"recaps": {}, "people": {}})
+        self.assertEqual(memory.read(), {"recaps": {}, "people": {}, "events": []})
 
     def test_forget_me_takes_their_private_words_about_others(self):
         dm = queue(self.fake.add(message(DM_CH, OWNER_ID, "x", guild_id=None,
@@ -129,5 +129,5 @@ class ForgetTest(RocheTestCase):
     def test_broken_file_is_set_aside(self):
         config.ensure_home()
         memory.path().write_text("{broken")
-        self.assertEqual(memory.read(), {"recaps": {}, "people": {}})
+        self.assertEqual(memory.read(), {"recaps": {}, "people": {}, "events": []})
         self.assertTrue(list(config.home().glob("memory.bad-*")))

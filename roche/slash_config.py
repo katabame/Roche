@@ -4,6 +4,8 @@
 /roche-config set <setting> <value> change one
 /roche-config reset <setting>       back to the default
 /roche-config presence [text] [type] [status] [for] [clear]
+/roche-config mute [for] [off]      silence Roche for a while
+/roche-config style [text]          extra persona lines for this channel
 
 Only users in ``owner_ids`` may use it (Discord also shows it only to
 server admins by default), every answer is visible to them alone, and
@@ -54,6 +56,22 @@ SETTINGS = [
     ("timezone", "タイムゾーン（Asia/Tokyo など）"),
     ("update_notify", "更新の知らせ先（both / dm / muse / off）"),
     ("reminders_max_per_user", "1人あたりのリマインダー上限"),
+    ("events.enabled", "予定・誕生日を覚えて当日に声をかける（true / false）"),
+    ("events.followup_time", "予定の日に様子を聞く時刻（19:00）"),
+    ("events.birthday_time", "誕生日を祝う時刻（09:00）"),
+    ("events.max_per_user", "1人あたり覚えておく予定の数"),
+    ("missed_apology", "返事できなかった発言に後でお詫びする（true / false）"),
+    ("threads.enabled", "長い会話をスレッドに移す（true / false）"),
+    ("threads.after_messages", "何往復続いたらスレッドを勧めるか（2〜50）"),
+    ("daily_wake_limit", "1日に Muse を起こす回数の上限（0で無制限）"),
+    ("flood_limit.messages", "連投対策：この件数を超えたら応えない（0で無効）"),
+    ("flood_limit.seconds", "連投対策：数える時間（秒）"),
+    ("injection_filter", "指示らしき発言の扱い（mark / drop / off）"),
+    ("summary_report.weekly", "週報の DM（true / false）"),
+    ("summary_report.monthly", "月報の DM（毎月1日、true / false）"),
+    ("summary_report.weekday", "週報の曜日（mon〜sun）"),
+    ("summary_report.time", "週報・月報の時刻（21:00）"),
+    ("doctor_daily", "毎日の自動点検（true / false）"),
 ]
 SETTING_NAMES = [k for k, _ in SETTINGS]
 VALUE_LIMIT = 300
@@ -88,6 +106,14 @@ COMMAND = {
             {"type": 3, "name": "for", "description": "この時間だけ（30m、2h、1d）。無しならずっと",
              "max_length": 10},
             {"type": 5, "name": "clear", "description": "一時的なステータスをやめて元に戻す"}]},
+        {"type": 1, "name": "mute", "description": "Roche をしばらく黙らせる（持ち主の DM には答えます）",
+         "options": [
+            {"type": 3, "name": "for", "description": "この時間だけ（30m、2h、1d）", "max_length": 10},
+            {"type": 5, "name": "off", "description": "ミュートをやめる"}]},
+        {"type": 1, "name": "style", "description": "このチャンネルでの話し方を足す（空で消す）",
+         "options": [
+            {"type": 3, "name": "text", "description": "例: ここでは丁寧に、短めに",
+             "max_length": 500}]},
     ],
 }
 
@@ -148,6 +174,10 @@ def handle(cfg, sub: str, opts: dict, user: dict) -> dict:
                 done = reset(uid, str(opts.get("setting")))
             case "presence":
                 done = set_presence(cfg, uid, opts)
+            case "mute":
+                done = set_mute(uid, opts)
+            case "style":
+                done = set_style(uid, opts)
             case _:
                 return embeds.make(None, "知らないサブコマンドです。", color="warn")
     except Refused as e:
@@ -168,15 +198,34 @@ GROUPS = [
                       "presence_mood_minutes")),
     ("📰 ニュース", ("news.enabled", "news.channel_id", "news.topics", "news.every_minutes",
                     "news.times", "news.from", "news.to", "news.max_items")),
-    ("📋 日報・その他", ("daily_report.enabled", "daily_report.time", "timezone",
-                       "update_notify")),
+    ("🎂 予定・取りこぼし・スレッド", ("events.enabled", "events.followup_time",
+                                    "events.birthday_time", "events.max_per_user",
+                                    "missed_apology", "threads.enabled", "threads.after_messages")),
+    ("🛡️ 上限・連投・指示の混入", ("daily_wake_limit", "flood_limit.messages", "flood_limit.seconds",
+                                 "injection_filter")),
+    ("📋 日報・その他", ("daily_report.enabled", "daily_report.time", "summary_report.weekly",
+                       "summary_report.monthly", "summary_report.weekday", "summary_report.time",
+                       "doctor_daily", "timezone", "update_notify")),
 ]
 
 
 def show(cfg) -> dict:
+    from roche import guard
+    from roche.store import Store
+
     shown, source = presence.effective(cfg)
     fields = [embeds.field(name, "\n".join(f"`{k}`: {_show(_get(cfg, k))}" for k in keys),
                            inline=False) for name, keys in GROUPS]
+    until = guard.muted_until(Store().read().state)
+    if until:
+        fields.append(embeds.field("🔇 ミュート中", f"<t:{int(until)}:R> まで", inline=False))
+    if cfg["channel_styles"]:
+        fields.append(embeds.field("🎨 チャンネルごとの話し方", "\n".join(
+            f"<#{cid}>: {text[:80]}" for cid, text in cfg["channel_styles"].items()), inline=False))
+    if cfg["routines"]:
+        fields.append(embeds.field("🗓️ 定期投稿", "\n".join(
+            f"`{r['name']}` {r['time']} {','.join(r.get('days') or []) or '毎日'}"
+            for r in cfg["routines"]) + "\n（変更は `roche config set routines`）", inline=False))
     fields.append(embeds.field("今のステータス", f"{presence.describe(shown)}（{source}）",
                                inline=False))
     return embeds.make("⚙️ Roche の設定", "`/roche-config set` で変更、`reset` で既定に戻せます。",
@@ -216,6 +265,41 @@ def reset(uid: str, key: str) -> str:
     after = _get(config.load(), key)
     journal.record("config-set", key, by=uid, value="(default)")
     return f"✅ `{key}` を既定（{_show(after)}）に戻しました。"
+
+
+def set_mute(uid: str, opts: dict) -> str:
+    from roche import guard
+    from roche.store import Store
+
+    store = Store()
+    if opts.get("off"):
+        was = guard.muted_until(store.read().state)
+        guard.set_mute(store, None, by=uid)
+        return "✅ ミュートをやめました。" if was else "ミュートしていません。"
+    if not opts.get("for"):
+        raise Refused("for（30m、2h、1d）でミュートする時間を、やめるときは off を指定してください。")
+    seconds = _seconds(str(opts["for"]))
+    if seconds > 30 * 86400:
+        raise Refused("ミュートは最長30日です。")
+    until = guard.set_mute(store, seconds, by=uid)
+    return (f"🔇 <t:{int(until)}:R> までミュートしました。持ち主の DM には答えます。"
+            "リマインダーは予定どおり送ります。")
+
+
+def set_style(uid: str, opts: dict) -> str:
+    cid = str(opts.get("_channel_id") or "")
+    if not config.SNOWFLAKE.match(cid):
+        raise Refused("このチャンネルが分かりませんでした。")
+    text = " ".join(str(opts.get("text") or "").split())
+    try:
+        config.save(config.set_value(_raw(), f"channel_styles.{cid}", text))
+    except config.ConfigError as e:
+        raise Refused(f"変えられませんでした: {e}") from None
+    journal.record("config-set", f"channel_styles.{cid}", by=uid,
+                   value=journal.snippet(text or "(removed)"))
+    if not text:
+        return f"✅ <#{cid}> の話し方の追加をやめました。"
+    return f"✅ <#{cid}> では「{text}」を心がけます。"
 
 
 def _seconds(text: str) -> int:

@@ -69,7 +69,30 @@ def parse(d: dict) -> tuple[str | None, dict, dict]:
         case 4, "roche-config":  # the owner is typing a setting's name
             focused = next((o for o in sub.get("options") or [] if o.get("focused")), {})
             return "complete:config", {"typed": focused.get("value", "")}, user
+        case 3, _ if str(data.get("custom_id", "")).startswith(BUTTON_PREFIX):
+            return "button", button_options(d), user
     return None, {}, user
+
+
+BUTTON_PREFIX = "roche:b:"
+
+
+def button_options(d: dict) -> dict:
+    """The pressed button's label and the message it is on."""
+    msg = d.get("message") or {}
+    cid = (d.get("data") or {}).get("custom_id")
+    label = ""
+    for row in msg.get("components") or []:
+        for c in row.get("components") or []:
+            if c.get("custom_id") == cid:
+                label = c.get("label") or ""
+    return {"label": label or cid, "message_id": str(msg.get("id") or ""),
+            "message_content": (msg.get("content") or "")[:500]}
+
+
+def acknowledge(client, d: dict) -> None:
+    """Take a button press without any visible answer."""
+    respond(client, d, {"type": 6})
 
 
 def suggestions(client, d: dict, choices: list[dict]) -> None:

@@ -93,5 +93,39 @@
     "times": [],
     "max_items": 3
   },
-  "persona_refresh_days": 1
+  "persona_refresh_days": 1,
+  "summary_report": {
+    "weekly": true,
+    "monthly": true,
+    "weekday": "sun",
+    "time": "21:00"
+  },
+  "doctor_daily": true,
+  "events": {
+    "enabled": true,
+    "followup_time": "19:00",
+    "birthday_time": "09:00",
+    "max_per_user": 10
+  },
+  "missed_apology": true,
+  "threads": {
+    "enabled": false,
+    "after_messages": 8
+  },
+  "routines": [
+    {
+      "name": "朝の挨拶",
+      "time": "07:30",
+      "days": [],
+      "channel_id": "",
+      "prompt": "短く朝の挨拶をする"
+    }
+  ],
+  "channel_styles": {},
+  "daily_wake_limit": 0,
+  "flood_limit": {
+    "messages": 8,
+    "seconds": 60
+  },
+  "injection_filter": "mark"
 }

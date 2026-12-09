@@ -129,7 +129,8 @@ def build_item(msg: dict, cfg, kind: str, *, channel_name: str,
 def ingest(store, cfg, bot_id: str, msg: dict, *, channel_name: str,
            guild_id: str | None, is_dm: bool, parent_id: str | None = None,
            now: float | None = None, history=None,
-           backfilled: bool = False, allow_late: bool = True) -> dict | None:
+           backfilled: bool = False, allow_late: bool = True,
+           in_thread: bool = False) -> dict | None:
     """Record ``msg`` as seen and enqueue it when it is a trigger.
     Returns the new queue item, or None.
 
@@ -137,7 +138,9 @@ def ingest(store, cfg, bot_id: str, msg: dict, *, channel_name: str,
     callable returning them, called (outside the lock) only for a trigger.
 
     ``allow_late``: False for messages that were not missed but are just
-    old (a channel read for the first time): only stale_seconds applies."""
+    old (a channel read for the first time): only stale_seconds applies.
+
+    ``in_thread``: the channel is a thread (``parent_id`` its channel)."""
     now = time.time() if now is None else now
     kind = classify(msg, cfg, bot_id, is_dm=is_dm, guild_id=guild_id,
                     parent_id=parent_id)
@@ -168,21 +171,36 @@ def ingest(store, cfg, bot_id: str, msg: dict, *, channel_name: str,
             history, history_error = [], f"{type(e).__name__}: {e}"[:160]
     item = build_item(msg, cfg, kind, channel_name=channel_name,
                       guild_id=guild_id, now=now, history=history)
+    if in_thread and parent_id:
+        item["thread_parent_id"] = str(parent_id)
     if backfilled:
         item["backfilled"] = True  # sent while the daemon was down
     if late:
         # Shown to the worker: answer with a word about the delay, or skip.
         item["late"] = True
         item["late_minutes"] = int(age // 60)
+    from roche import guard
+
     with store.transaction() as tx:
         tx.mark_seen(cid, mid)
-        if not tx.enqueue(item):
+        if tx.is_known(mid):
+            return None
+        refused = guard.admit(cfg, tx.state, item, now)
+        if refused:
+            tx.settle(mid)
+        elif not tx.enqueue(item):
             return None
         tx.remember_channel(cid, channel_name, item["guild_id"])
+    if refused:
+        journal.record(refused, msg["id"], kind=kind, channel=channel_name,
+                       author=_author(msg), text=journal.snippet(msg.get("content")),
+                       created_at=round(message_epoch(msg)))
+        return None
     journal.record("queued", msg["id"], kind=kind, channel=channel_name,
                    author=_author(msg), text=journal.snippet(msg.get("content")),
                    created_at=round(message_epoch(msg)), backfilled=backfilled,
-                   late_minutes=item.get("late_minutes"), history_error=history_error)
+                   late_minutes=item.get("late_minutes"), history_error=history_error,
+                   suspicious=item.get("suspicious"))
     return item
 
 

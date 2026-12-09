@@ -50,6 +50,7 @@ def poll(cfg, client: rest.Client, store, *, init: bool = False,
     gids = [g for g in (cfg["guild_ids"] or list(names)) if g in names]
 
     targets = []  # (channel_id, after, channel_name, guild_id, parent_id, is_dm)
+    threads: set[str] = set()
     record = {}
     emojis_at = dict(snapshot.get("emojis_at") or {})
     for gid in gids:
@@ -85,6 +86,8 @@ def poll(cfg, client: rest.Client, store, *, init: bool = False,
             if now - forbidden.get(cid, 0) < FORBIDDEN_RETRY:
                 continue
             parent = str(c["parent_id"]) if c.get("parent_id") else None
+            if c.get("type") in (10, 11, 12):
+                threads.add(cid)
             label = cname.get(cid) or cid
             targets.append((cid, after, f"{names[gid]} #{label}", gid, parent, False))
 
@@ -136,7 +139,7 @@ def poll(cfg, client: rest.Client, store, *, init: bool = False,
             # not missed talk: never answer it "late".
             item = triggers.ingest(store, cfg, bot_id, m, channel_name=label, guild_id=gid,
                                    is_dm=is_dm, parent_id=parent, now=now, history=history,
-                                   allow_late=after is not None)
+                                   allow_late=after is not None, in_thread=cid in threads)
             if item:
                 stats["queued"] += 1
                 queued_here = True

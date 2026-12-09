@@ -27,13 +27,13 @@ Roche は Muse（muse.ai）のカスタムコネクタです。Muse の VM に�
 ## 構成
 
 - `hooks/discord-wake.sh` → `roche hook-tick`：キューを見て Muse を起こす（wake）か黙る（silent）。wake の payload に items、tasks、guide（`WORKER.md`）、persona、emojis、alerts などを入れる。hook は決してネットワーク待ちで止まらないこと（重い処理は `daemon.spawn_cli` でバックグラウンドへ）。
-- hook の副作業（`hook._side_jobs`）：話しかけ（`initiative.py`）、ニュースの回（`news.py`）、日報（`report.py`、`roche report --send` を spawn）、rest モードのリマインダー。ペルソナの書き直し（`persona.py`）は呼びかけのない wake にだけ `tasks` として渡す。返信を遅らせる処理を hook に足さない。
+- hook の副作業（`hook._side_jobs`）：Roche から始めること（`hook._own_jobs`：話しかけ `initiative.py`、ニュース `news.py`、定期投稿 `routines.py`、予定 `events.py`、お詫び `missed.py`。ミュート中と利用量の上限を超えたら止める＝`guard.paused`）、日報・週報・月報（`report.py`、`roche report --send` を spawn）、集計（`stats.py`）、毎日の点検（`roche doctor --save` を spawn）、rest モードのリマインダー。人の発言を受け付けるかは `guard.admit`（ミュート・上限・連投・指示の混入）が ingest と interaction の両方で決める。ペルソナの書き直し（`persona.py`）は呼びかけのない wake にだけ `tasks` として渡す。返信を遅らせる処理を hook に足さない。
 - 2つのモード：`gateway`（`roche/gateway.py` の常駐デーモン、既定）と `rest`（hook 内で `poller.py` が定期取得）。
 - `roche/store.py`：`~/.roche` の `queue.json` と `state.json` を flock のトランザクションで読み書き。ファイル書き込みは `config.atomic_write`。
 - `roche/journal.py`：トリガーの行方を `journal.jsonl`（mode 600）に記録し、`roche trace` で表示。
 - `roche/embeds.py`：Roche 自身が送るもの（日報、更新の知らせ、リマインダー、スラッシュコマンドの答え）は Embed にする。`embeds.send` は「埋め込みリンク」権限がないとテキストに切り替える。Muse ワーカーの返信は会話なので普通のメッセージのまま。
 - `roche/cli.py`：ワーカーと持ち主が使うコマンドすべて。`reply` は1トリガーに1回だけ。
-- 項目の種類（`kind`）：人の発言から来る `mention`・`reply`・`dm`・`channel`・`slash`（`/roche talk`）と、Roche が自分で作る `initiative`・`news`。Discord 上に元の発言がない種類は `cli.NO_MESSAGE_KINDS`（リアクション・返信先なし）、Roche 自身の投稿は `cli.POSTED_KINDS`（返信ではなく普通の投稿）。新しい種類を足すときは、この2つと `Tx.settle` の除外リスト、`store.MERGEABLE`、日報の数え方を見直す。
+- 項目の種類（`kind`）：人の発言から来る `mention`・`reply`・`dm`・`channel`・`slash`（`/roche talk`）と、`button`（ボタンの押下）と、Roche が自分で作る `initiative`・`news`・`event`・`routine`・`missed`。種類の分類は `store.py` にまとめてある：`NO_MESSAGE_KINDS`（リアクション・返信先なし）、`POSTED_KINDS`（返信ではなく普通の投稿）、`INTERACTION_KINDS`（interaction の token で答える）、`PEOPLE_KINDS`（期限切れになったらお詫びの対象）、`MERGEABLE`。新しい種類を足すときは、これらと `guard.admit`、日報・`stats.py` の数え方を見直す。
 - 記憶：`memory.py`（`~/.roche/memory.json`、チャンネルの要約と人ごとのメモ。DM で聞いたメモはその人との DM でしか出さない）。
 - スラッシュコマンド：`slash.py`（`/roche`）と `slash_config.py`（`/roche-config`、持ち主だけ）。コマンドの定義を変えるとハッシュが変わり、デーモンが各サーバーに登録し直す。
 - `journal.py` にトリガー以外の出来事を記録するときは `reminder-`・`report-`・`config-`・`persona-` のような接頭辞を付け、`journal.traces` の除外に足す（`roche trace` に混ざらないように）。
@@ -44,7 +44,7 @@ Roche は Muse（muse.ai）のカスタムコネクタです。Muse の VM に�
 Muse VM と同じ Python 3.12 で流す（手元の `python3` は 3.15 なので、3.13 以降の機能を誤って使っても気づけない）。3.12 は uv で入れてある（`uv python install 3.12`）。
 
 ```bash
-cd tests && uv run --no-project --python 3.12 python -W ignore -m unittest test_core test_gateway test_attachments test_speed test_autostart test_network test_reactions test_presence test_trace test_update test_review test_features test_memory test_slash_config test_embeds test_persona test_news
+cd tests && uv run --no-project --python 3.12 python -W ignore -m unittest test_core test_gateway test_attachments test_speed test_autostart test_network test_reactions test_presence test_trace test_update test_review test_features test_memory test_slash_config test_embeds test_persona test_news test_extras
 ```
 
 - 全体で約2分（200件余り）。Bash のタイムアウトを長めにするか、バックグラウンドで実行する。

@@ -123,7 +123,8 @@ class AutocompleteTest(RocheTestCase):
         body = self.suggestions()[0]
         self.assertEqual(body["type"], 8)
         values = [c["value"] for c in body["data"]["choices"]]
-        self.assertEqual(values, ["merge_messages", "merge_hold_seconds"])
+        self.assertEqual(values, ["merge_messages", "merge_hold_seconds",
+                                  "flood_limit.messages", "flood_limit.seconds"])
         self.assertTrue(body["data"]["choices"][1]["name"].startswith("merge_hold_seconds = 15"))
 
     def test_all_settings_reachable_and_others_get_none(self):

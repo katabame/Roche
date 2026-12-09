@@ -176,7 +176,9 @@ def effective(cfg, now: float | None = None) -> tuple[dict, str]:
     line from presence_pool when it would show no text."""
     now = time.time() if now is None else now
     mood = read_mood(now)
-    if mood:
+    if _muted(now):
+        p, source = dict(MUTED), "mute"
+    elif mood:
         p, source = normalize(mood), "mood"
     else:
         slot = scheduled(cfg, now)
@@ -190,6 +192,19 @@ def effective(cfg, now: float | None = None) -> tuple[dict, str]:
             p = {**p, "type": line.get("type", "custom"), "activity": line["activity"]}
             source += " + pool"
     return p, source
+
+
+MUTED = {"status": "idle", "activity": "おやすみ中（ミュート）", "type": "custom"}
+
+
+def _muted(now: float) -> bool:
+    from roche import guard
+    from roche.store import Store
+
+    try:
+        return bool(guard.muted_until(Store().read().state, now))
+    except OSError:
+        return False
 
 
 def pool_line(cfg, now: float) -> dict | None:

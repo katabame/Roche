@@ -11,4 +11,4 @@ Either way triggers land in a queue file, a Muse hook wakes a worker chat
 with them, and the worker answers through ``bin/roche reply``.
 """
 
-__version__ = "0.14.0"
+__version__ = "0.15.0"

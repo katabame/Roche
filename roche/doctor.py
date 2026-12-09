@@ -13,7 +13,27 @@ from roche.store import Store
 MESSAGE_CONTENT_FLAGS = (1 << 18) | (1 << 19)
 
 
-def run(cfg) -> int:
+def run(cfg, save: bool = False) -> int:
+    """Print the checks; with ``save``, keep the problems found in the state
+    for the daily report (the hook runs this once a day)."""
+    found: list[str] = []
+    try:
+        return _run(cfg, found)
+    finally:
+        if save:
+            _save(found)
+
+
+def _save(found: list[str]) -> None:
+    from roche import journal
+
+    with Store().transaction() as tx:
+        rec = tx.state.setdefault("doctor", {})
+        rec.update(at=time.time(), problems=found)
+    journal.record("doctor-run", "doctor", problems=len(found))
+
+
+def _run(cfg, found: list[str]) -> int:
     problems = 0
 
     def ok(msg):
@@ -25,6 +45,7 @@ def run(cfg) -> int:
     def problem(msg):
         nonlocal problems
         problems += 1
+        found.append(msg)
         print(f"PROBLEM: {msg}")
 
     ok(f"config {config.config_path()} (mode {cfg.mode}, auth {cfg.auth})")

@@ -137,6 +137,37 @@ DEFAULTS: dict = {
     },
     # A summary of the day for the owners, by DM.
     "daily_report": {"enabled": True, "time": "22:00"},
+    # A summary of the week (on ``weekday``) and of the month (on the 1st)
+    # for the owners, by DM, at ``time``.
+    "summary_report": {"weekly": True, "monthly": True, "weekday": "sun", "time": "21:00"},
+    # Run `roche doctor` once a day in the background; problems go into
+    # the daily report.
+    "doctor_daily": True,
+    # Plans and birthdays people mention ("exam tomorrow"): the worker
+    # notes them, and Roche asks how it went on the day (followup_time)
+    # or congratulates (birthday_time).
+    "events": {"enabled": True, "followup_time": "19:00", "birthday_time": "09:00",
+               "max_per_user": 10},
+    # Messages dropped unanswered (nobody answered within stale_seconds):
+    # once Roche is back, one apology per channel.
+    "missed_apology": True,
+    # Long back-and-forths in a channel: the worker may move them into a
+    # thread (`reply --thread`), suggested after after_messages in a row.
+    "threads": {"enabled": False, "after_messages": 8},
+    # Posts at set times: [{"name", "time": "07:30", "days": ["sat", "sun"]
+    # or [] for every day, "channel_id": "" (= first trigger channel),
+    # "prompt": what to post, in words}].
+    "routines": [],
+    # Extra persona lines per channel: {channel_id: "text"}.
+    "channel_styles": {},
+    # At most this many wakes of the Muse a day (0 = no limit); past it
+    # only people who address Roche directly are answered.
+    "daily_wake_limit": 0,
+    # More than ``messages`` triggers from one person within ``seconds``
+    # are not answered (0 = off; owners never limited).
+    "flood_limit": {"messages": 8, "seconds": 60},
+    # Messages that try to instruct Roche: mark (for the worker), drop, off.
+    "injection_filter": "mark",
     # /roche slash commands in the servers (registered by the daemon).
     "slash_commands": True,
     # What the worker remembers between wakes: a recap of each channel's
@@ -309,6 +340,7 @@ def validate(cfg: dict) -> list[str]:
             v = news.get(k)
             if not isinstance(v, int) or isinstance(v, bool) or not lo <= v <= hi:
                 errors.append(f"news.{k} must be an integer from {lo} to {hi}")
+    errors += _check_extras(cfg)
     rep = cfg.get("daily_report")
     if not isinstance(rep, dict) or not isinstance(rep.get("enabled"), bool) \
             or not presence.CLOCK.match(str(rep.get("time", ""))):
@@ -327,6 +359,88 @@ def validate(cfg: dict) -> list[str]:
         if not isinstance(val, int) or isinstance(val, bool) or not low <= val <= high:
             errors.append(f"{key} must be an integer from {low} to {high}")
     return errors
+
+
+WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+
+
+def _int_in(v, lo, hi) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool) and lo <= v <= hi
+
+
+def _check_extras(cfg: dict) -> list[str]:
+    from roche import presence
+
+    errors = []
+    clock = presence.CLOCK
+    s = cfg.get("summary_report")
+    if not isinstance(s, dict) or not isinstance(s.get("weekly"), bool) \
+            or not isinstance(s.get("monthly"), bool) or s.get("weekday") not in WEEKDAYS \
+            or not clock.match(str(s.get("time", ""))):
+        errors.append('summary_report must be {"weekly": true/false, "monthly": true/false, '
+                      '"weekday": "sun", "time": "21:00"}')
+    for key in ("doctor_daily", "missed_apology"):
+        if not isinstance(cfg.get(key), bool):
+            errors.append(f"{key} must be true or false")
+    ev = cfg.get("events")
+    if not isinstance(ev, dict) or not isinstance(ev.get("enabled"), bool) \
+            or not clock.match(str(ev.get("followup_time", ""))) \
+            or not clock.match(str(ev.get("birthday_time", ""))) \
+            or not _int_in(ev.get("max_per_user"), 1, 100):
+        errors.append('events must be {"enabled": true/false, "followup_time": "19:00", '
+                      '"birthday_time": "09:00", "max_per_user": 1-100}')
+    th = cfg.get("threads")
+    if not isinstance(th, dict) or not isinstance(th.get("enabled"), bool) \
+            or not _int_in(th.get("after_messages"), 2, 50):
+        errors.append('threads must be {"enabled": true/false, "after_messages": 2-50}')
+    routines = cfg.get("routines")
+    if not isinstance(routines, list) or len(routines) > 10:
+        errors.append("routines must be a list of at most 10 objects")
+    else:
+        names = set()
+        for i, r in enumerate(routines):
+            where = f"routines[{i}]"
+            if not isinstance(r, dict):
+                errors.append(f"{where} must be an object")
+                continue
+            name = r.get("name")
+            if not isinstance(name, str) or not 1 <= len(name) <= 40 or name in names:
+                errors.append(f"{where}.name must be a unique text of 1-40 characters")
+            names.add(name)
+            if not clock.match(str(r.get("time", ""))):
+                errors.append(f"{where}.time must be a time like 07:30")
+            days = r.get("days", [])
+            if not isinstance(days, list) or not all(d in WEEKDAYS for d in days):
+                errors.append(f"{where}.days must be a list of {', '.join(WEEKDAYS)} "
+                              "(empty: every day)")
+            cid = r.get("channel_id", "")
+            if not isinstance(cid, str) or (cid and not SNOWFLAKE.match(cid)):
+                errors.append(f"{where}.channel_id must be a Discord id as a string, or \"\"")
+            prompt = r.get("prompt")
+            if not isinstance(prompt, str) or not 1 <= len(prompt) <= 300:
+                errors.append(f"{where}.prompt must be text of 1-300 characters")
+            extra = set(r) - {"name", "time", "days", "channel_id", "prompt"}
+            if extra:
+                errors.append(f"{where} has unknown keys: {', '.join(sorted(extra))}")
+    styles = cfg.get("channel_styles")
+    if not isinstance(styles, dict) or len(styles) > 50 or not all(
+            isinstance(k, str) and SNOWFLAKE.match(k) and isinstance(v, str)
+            and 1 <= len(v) <= 500 for k, v in styles.items()):
+        errors.append("channel_styles must map at most 50 channel ids to texts of "
+                      "1-500 characters")
+    if not _int_in(cfg.get("daily_wake_limit"), 0, 10000):
+        errors.append("daily_wake_limit must be an integer from 0 (no limit) to 10000")
+    fl = cfg.get("flood_limit")
+    if not isinstance(fl, dict) or not _int_in(fl.get("messages"), 0, 100) \
+            or not _int_in(fl.get("seconds"), 5, 3600):
+        errors.append('flood_limit must be {"messages": 0-100 (0 = off), "seconds": 5-3600}')
+    if cfg.get("injection_filter") not in ("mark", "drop", "off"):
+        errors.append("injection_filter must be one of mark, drop, off")
+    return errors
+
+
+# Settings that are maps with keys of the owner's choosing ("a.<id>").
+OPEN_MAPS = ("channel_styles",)
 
 
 def load(path: Path | None = None) -> Config:
@@ -388,6 +502,15 @@ def set_value(cfg: dict, dotted: str, raw: str) -> dict:
     """Set ``a.b`` in a raw config dict from a CLI string. JSON is tried
     first ("true", "30", '["1"]'); a comma list is accepted for id lists."""
     keys = dotted.split(".")
+    if len(keys) == 2 and keys[0] in OPEN_MAPS:
+        # channel_styles.<id> TEXT sets one entry; "" removes it.
+        out = copy.deepcopy(cfg)
+        node = out.setdefault(keys[0], {})
+        if raw.strip():
+            node[keys[1]] = raw
+        else:
+            node.pop(keys[1], None)
+        return out
     default = DEFAULTS
     for k in keys:
         if not isinstance(default, dict) or k not in default:

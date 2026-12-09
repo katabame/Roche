@@ -70,6 +70,16 @@ roche reply <message_id> --poll "<question>" --option "<A>" --option "<B>" - <<'
 <the reply, with a poll (2-10 options, --poll-hours 1-768, --poll-multi)>
 EOF
 roche news-check "<the story in a few words>" --url <link>   # a news item: posted in the last 3 days already?
+roche reply <message_id> --event tomorrow "<plan>" [--birthday MM-DD] - <<'EOF'
+<the reply; Roche asks about the plan on its day (events)>
+EOF
+roche reply <message_id> --button "<A>" --button "<B>" - <<'EOF'
+<the reply, with up to 5 buttons; a press comes back as a "button" item (gateway mode)>
+EOF
+roche reply <message_id> --thread "<title>" - <<'EOF'
+<the reply, posted in a new thread started from the trigger (threads.enabled)>
+EOF
+roche events [--user <id>] [--cancel <event id>]   # plans and birthdays kept
 roche react <message_id> <emoji>
 roche skip <message_id> "<reason>"
 roche edit <own message_id> -        # fix one of Roche's own messages (text from stdin)
@@ -141,6 +151,18 @@ roche config set memory true               # recaps of each channel and notes ab
 roche config set memory_recap_days 7       # a recap older than this is forgotten
 roche config set persona_refresh_days 1    # the worker rewrites the persona this often (0 = never)
 roche config set news '{"enabled": true, "channel_id": "", "topics": "space and tech", "every_minutes": 60, "from": "08:00", "to": "23:00", "times": [], "max_items": 3}'   # scheduled news, researched and written by the worker
+roche config set events '{"enabled": true, "followup_time": "19:00", "birthday_time": "09:00", "max_per_user": 10}'   # ask about plans on their day, greet birthdays
+roche config set missed_apology true       # one apology per channel for messages dropped unanswered
+roche config set threads '{"enabled": true, "after_messages": 8}'   # the worker may move long talks into threads
+roche config set routines '[{"name": "morning", "time": "07:30", "days": [], "channel_id": "", "prompt": "a short good-morning"}]'   # posts at set times (up to 10)
+roche config set channel_styles.<channel_id> "polite and short here"   # extra persona lines per channel ("" removes)
+roche config set summary_report '{"weekly": true, "monthly": true, "weekday": "sun", "time": "21:00"}'   # weekly / monthly DM to the owners
+roche config set daily_wake_limit 50       # at most 50 wakes a day; past it only mentions, replies, DMs, /roche talk, buttons (0 = no limit)
+roche config set flood_limit '{"messages": 8, "seconds": 60}'   # more triggers than this from one person are not answered (owners never)
+roche config set injection_filter mark     # messages trying to instruct Roche: mark | drop | off
+roche config set doctor_daily true         # `roche doctor` once a day; problems go into the daily report
+roche mute 2h                              # silence Roche (owners' DMs still answered); `roche mute off`
+roche report --period week                 # the weekly (or month) summary; --send DMs it
 roche restart                              # only after mode / auth / bot_user_id / application_id (the daemon reloads the rest itself)
 ```
 
@@ -157,6 +179,8 @@ roche restart                              # only after mode / auth / bot_user_i
 - Discord does not show the bot the owner's personal DMs, only DMs sent to the bot.
 
 - In `rest` mode new threads are seen once they are active, and a channel the bot cannot read is retried hourly.
+
+- Buttons need gateway mode: only the daemon hears them being pressed. Threads need the Create Public Threads permission (in the invite link from 0.15.0).
 
 ## Related skills
 

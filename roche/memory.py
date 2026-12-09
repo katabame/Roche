@@ -53,6 +53,7 @@ def read() -> dict:
         mem = {}
     mem.setdefault("recaps", {})
     mem.setdefault("people", {})
+    mem.setdefault("events", [])  # see events.py
     return mem
 
 
@@ -157,6 +158,10 @@ def forget_person(user_id: str, note_id: str | None = None) -> int:
             people[uid]["notes"] = keep
             if not keep:
                 del people[uid]
+        if note_id is None:
+            before = len(mem["events"])
+            mem["events"] = [e for e in mem["events"] if e["user_id"] != user_id]
+            gone += before - len(mem["events"])
     return gone
 
 
@@ -169,6 +174,7 @@ def forget_all() -> None:
     with changing() as mem:
         mem["recaps"].clear()
         mem["people"].clear()
+        mem["events"].clear()
 
 
 # -- reading (the wake payload) -----------------------------------------------------
@@ -193,4 +199,10 @@ def for_item(cfg, mem: dict, item: dict, now: float | None = None) -> dict:
             notes[uid] = {"name": rec["name"], "notes": shown}
     if notes:
         out["notes"] = notes
+    if author and cfg["events"]["enabled"]:
+        from roche import events
+
+        mine = events.for_person(mem, author, in_dm)
+        if mine:
+            out["events"] = mine
     return out

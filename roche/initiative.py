@@ -23,6 +23,30 @@ def snowflake_at(now: float) -> str:
     return str((int(now * 1000) - DISCORD_EPOCH_MS) << 22)
 
 
+def own_item(state: dict, cid: str, kind: str, now: float, **extra) -> dict:
+    """A queue item for something Roche starts itself (initiative, news,
+    events, routines, apologies) in channel ``cid``."""
+    info = (state.get("channels") or {}).get(cid) or {}
+    dm = (state.get("dm_channels") or {}).get(cid)
+    name = info.get("name") or (f"DM with {dm.get('name') or dm.get('user_id')}" if dm else cid)
+    item = {"message_id": snowflake_at(now), "channel_id": cid,
+            "guild_id": info.get("guild_id"), "channel_name": name,
+            "kind": kind, "author": {}, "from_owner": False, "content": "",
+            "mentions": [], "attachments": [], "reply_to": None, "timestamp": None,
+            "history": [], "created_at": now, "queued_at": now, "lease_until": 0}
+    item.update(extra)
+    return item
+
+
+def enqueue_own(tx, item: dict) -> bool:
+    """Queue ``item`` under a free id (several may be made in one moment)."""
+    mid = int(item["message_id"])
+    while tx.is_known(str(mid)):
+        mid += 1
+    item["message_id"] = str(mid)
+    return tx.enqueue(item)
+
+
 def remember_opener(store, message_ids: list[str]) -> None:
     """The messages Roche sent to open a conversation (from `roche reply`)."""
     with store.transaction() as tx:

@@ -18,6 +18,8 @@
 
 - Check with `roche doctor` and `roche status`; fix with the Troubleshooting table in `README.md`.
 
+- When the owner wants Roche quiet for a while, run `roche mute 2h` (`roche mute off` to end it); their own DMs still reach it.
+
 - Change settings with `roche config set`; the daemon picks them up by itself (only `mode`, `auth`, `bot_user_id` and `application_id` need `roche restart`).
 
 ## Available connectors

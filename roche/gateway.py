@@ -427,13 +427,13 @@ class Gateway:
             elif sub == "reminders":
                 text = slash.reminders_embed(self.store.read().state, str(user.get("id")))
                 await asyncio.to_thread(slash.say_privately, self.client, d, text)
-            elif sub == "talk":
-                await asyncio.to_thread(slash.defer, self.client, d)
-                await asyncio.to_thread(self._queue_slash, d, opts, user, gid)
+            elif sub in ("talk", "button"):
+                await asyncio.to_thread(self._take_interaction, d, sub, opts, user, gid)
             elif sub == "complete:config":
                 choices = slash_config.suggest(self.cfg, user, opts.get("typed"))
                 await asyncio.to_thread(slash.suggestions, self.client, d, choices)
             elif sub.startswith("config:"):
+                opts = {**opts, "_channel_id": str(d.get("channel_id") or "")}
                 text = await asyncio.to_thread(slash_config.handle, self.cfg,
                                                sub.removeprefix("config:"), opts, user)
                 await asyncio.to_thread(slash.say_privately, self.client, d, text)
@@ -441,22 +441,61 @@ class Gateway:
         except rest.DiscordError as e:
             log.info("could not answer /roche %s: %s", sub, e)
 
-    def _queue_slash(self, d: dict, opts: dict, user: dict, gid: str | None) -> None:
+    REFUSED_TEXT = {
+        "muted": "今はお休み中です（ミュート）。また後で話しかけてね。",
+        "capped": "今日はもうたくさんお話ししたので、また明日ね。",
+        "flood": "ちょっと速すぎるかも。少し待ってからもう一度どうぞ。",
+        "suspicious": "その内容には応えられません。",
+    }
+
+    def _take_interaction(self, d: dict, sub: str, opts: dict, user: dict,
+                          gid: str | None) -> None:
+        """/roche talk or a pressed button: queue it as an item answered
+        through the interaction (Discord shows "thinking..." meanwhile)."""
+        from roche import guard
+
         cid = str(d.get("channel_id"))
-        name, _, _ = self._where(cid, gid, user)
+        name, _, is_dm = self._where(cid, gid, user)
         now = time.time()
-        msg = {"id": d["id"], "channel_id": cid, "author": user,
-               "content": str(opts.get("message") or "")}
-        item = triggers.build_item(msg, self.cfg, "slash", channel_name=name,
+        if sub == "button":
+            content = f"[pressed the button] {opts['label']}"
+        else:
+            content = str(opts.get("message") or "")
+        msg = {"id": d["id"], "channel_id": cid, "author": user, "content": content}
+        kind = "slash" if sub == "talk" else "button"
+        item = triggers.build_item(msg, self.cfg, kind, channel_name=name,
                                    guild_id=gid, now=now, history=list(self.recent.get(cid) or []))
+        if sub == "button":
+            item["button"] = opts["label"]
+            item["reply_to"] = {"message_id": opts["message_id"],
+                                "author": {"id": self.bot_id, "name": "you", "username": "",
+                                           "bot": True},
+                                "content": opts["message_content"]}
         item["interaction_token"] = d["token"]
         item["application_id"] = self.app_id or str(d.get("application_id"))
+        uid = str(user.get("id") or "")
+        with self.store.transaction() as tx:
+            dup = sub == "button" and any(
+                it.get("kind") == "button" and (it.get("author") or {}).get("id") == uid
+                and (it.get("reply_to") or {}).get("message_id") == opts["message_id"]
+                for it in tx.queue)
+            refused = None if dup else guard.admit(self.cfg, tx.state, item, now)
+        if dup:
+            slash.acknowledge(self.client, d)  # pressed again while the first is answered
+            return
+        if refused:
+            slash.say_privately(self.client, d, self.REFUSED_TEXT.get(refused, "今は答えられません。"))
+            journal.record(refused, d["id"], kind=kind, channel=name,
+                           author=triggers._author(msg), text=journal.snippet(content))
+            return
+        slash.defer(self.client, d)  # first: the answer edits this message
         with self.store.transaction() as tx:
             tx.enqueue(item)
             tx.remember_channel(cid, name, gid)
-        journal.record("queued", d["id"], kind="slash", channel=name,
-                       author=triggers._author(msg), text=journal.snippet(msg["content"]))
-        log.info("queued slash %s in %s", d["id"], cid)
+        journal.record("queued", d["id"], kind=kind, channel=name,
+                       author=triggers._author(msg), text=journal.snippet(content),
+                       suspicious=item.get("suspicious"))
+        log.info("queued %s %s in %s", kind, d["id"], cid)
 
     def _spawn(self, coro) -> None:
         async def guarded():
@@ -473,6 +512,7 @@ class Gateway:
             "name": c.get("name") or str(c["id"]),
             "guild_id": gid,
             "parent_id": str(c["parent_id"]) if c.get("parent_id") else None,
+            "thread": c.get("type") in (10, 11, 12),
         }
 
     def _where(self, channel_id: str, guild_id: str | None, author: dict):
@@ -521,7 +561,8 @@ class Gateway:
             item = await asyncio.to_thread(
                 triggers.ingest, self.store, self.cfg, self.bot_id, m,
                 channel_name=name, guild_id=gid, is_dm=is_dm, parent_id=parent,
-                history=history, backfilled=backfill)
+                history=history, backfilled=backfill,
+                in_thread=bool((self.channels.get(cid) or {}).get("thread")))
         except Exception as e:  # noqa: BLE001 - one message must not end the session
             log.exception("could not take message %s in %s", m.get("id"), cid)
             attempt = self._retries.get(str(m["id"]), 0)

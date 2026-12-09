@@ -91,6 +91,7 @@ class FakeDiscord:
                        {"id": "900000000000000091", "name": "dance", "animated": True}]
         self.commands: dict[str, list] = {}
         self.interaction_messages: dict[str, dict] = {}  # token -> the response
+        self.threads: dict[str, dict] = {}
 
     # helpers
     def add(self, m: dict) -> dict:
@@ -154,8 +155,19 @@ class FakeDiscord:
                 return self.forbid_status or 403, {"message": "Missing Permissions",
                                                    "code": 50013}
             sent = message(m[1], BOT_ID, body["content"], bot=True)
+            if body.get("components"):
+                sent["components"] = body["components"]
             self.add(sent)
             return 200, sent
+        th = re.fullmatch(r"/channels/(\d+)/messages/(\d+)/threads", path)
+        if th and method == "POST":
+            if self.forbid_status:
+                return self.forbid_status, {"message": "Missing Permissions", "code": 50013}
+            tid = new_id()
+            self.messages[tid] = []
+            self.threads[tid] = {"id": tid, "type": 11, "name": body["name"],
+                                 "parent_id": th[1], "from": th[2]}
+            return 201, self.threads[tid]
         one = re.fullmatch(r"/channels/(\d+)/messages/(\d+)", path)
         if one:
             msgs = self.messages.get(one[1], [])
@@ -181,6 +193,8 @@ class FakeDiscord:
             sent = message(TRIGGER_CH, BOT_ID, (body or {}).get("content", ""), bot=True)
             if body and body.get("poll"):
                 sent["poll"] = body["poll"]
+            if body and body.get("components"):
+                sent["components"] = body["components"]
             if hook[3]:
                 self.interaction_messages[tok] = sent
             self.add(sent)

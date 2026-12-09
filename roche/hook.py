@@ -98,28 +98,59 @@ def _update_alerts(cfg, dry: bool) -> list[str]:
     return [alert] if alert else []
 
 
+DOCTOR_EVERY = 24 * 3600
+
+
+def _own_jobs(cfg, store: Store, now: float) -> None:
+    """What Roche starts by itself: never while muted or past the daily
+    wake limit."""
+    from roche import events, guard, initiative, missed, news, routines
+
+    why = guard.paused(cfg, store.read().state, now)
+    if why:
+        return
+    for name, job in (("initiative", initiative.maybe_start), ("news", news.maybe_queue),
+                      ("routines", routines.maybe_queue), ("events", events.maybe_queue),
+                      ("missed", missed.maybe_queue)):
+        try:
+            if job(cfg, store, now):
+                log.info("queued: %s", name)
+        except Exception as e:  # noqa: BLE001 - one job must not stop the others
+            log.info("%s skipped: %s", name, e)
+
+
 def _side_jobs(cfg, store: Store, now: float) -> None:
     """Things the hook starts besides waking the worker; none may block it."""
-    from roche import initiative, report
+    from roche import report, stats
 
-    try:
-        if initiative.maybe_start(cfg, store, now):
-            log.info("queued an initiative")
-    except Exception as e:  # noqa: BLE001
-        log.info("initiative skipped: %s", e)
-    try:
-        from roche import news
-
-        if news.maybe_queue(cfg, store, now):
-            log.info("queued a news round")
-    except Exception as e:  # noqa: BLE001
-        log.info("news skipped: %s", e)
+    _own_jobs(cfg, store, now)
     try:
         if report.due(cfg, store.read().state, now):
             report.mark_sent(cfg, store, now)  # marked first: never twice
             daemon.spawn_cli("report", "--send", "--since-mark")
     except Exception as e:  # noqa: BLE001
         log.info("daily report skipped: %s", e)
+    try:
+        period = report.summary_due(cfg, store.read().state, now)
+        if period:
+            report.mark_summary(cfg, store, period, now)
+            daemon.spawn_cli("report", "--send", "--period", period)
+    except Exception as e:  # noqa: BLE001
+        log.info("summary report skipped: %s", e)
+    try:
+        stats.maybe_roll(cfg, store, now)
+    except Exception as e:  # noqa: BLE001
+        log.info("stats skipped: %s", e)
+    try:
+        st = store.read().state
+        doc = st.get("doctor") or {}
+        ran_before = (st.get("hook") or {}).get("last_tick")  # else doctor says "no hook"
+        if cfg["doctor_daily"] and ran_before and now - doc.get("spawned", 0) >= DOCTOR_EVERY:
+            with store.transaction() as tx:
+                tx.state.setdefault("doctor", {})["spawned"] = now
+            daemon.spawn_cli("doctor", "--save")
+    except Exception as e:  # noqa: BLE001
+        log.info("daily doctor skipped: %s", e)
     if cfg.mode != "gateway":  # the daemon fires them in gateway mode
         from roche import reminders
 
@@ -152,6 +183,49 @@ def _with_memory(cfg, items: list[dict]) -> list[dict]:
     except Exception as e:  # noqa: BLE001 - a wake never fails for memory
         log.info("memory skipped: %s", e)
         return items
+
+
+def _thread_hint(cfg, item: dict) -> bool:
+    """A long back-and-forth between Roche and this person alone, in a
+    server channel that is not a thread yet."""
+    th = cfg["threads"]
+    if not th["enabled"] or item.get("kind") not in ("mention", "reply", "channel") \
+            or not item.get("guild_id") or item.get("thread_parent_id"):
+        return False
+    uid = str((item.get("author") or {}).get("id") or "")
+    run = 1  # the trigger itself
+    for h in reversed(item.get("history") or []):
+        if h.get("you") or h.get("author_id") == uid:
+            run += 1
+        else:
+            break
+    return run >= th["after_messages"]
+
+
+def _with_context(cfg, items: list[dict]) -> list[dict]:
+    """Each item gets its channel's style and, for a long talk, a thread hint."""
+    styles = cfg["channel_styles"]
+    for it in items:
+        style = styles.get(it["channel_id"]) or styles.get(it.get("thread_parent_id") or "")
+        if style:
+            it["channel_style"] = style
+        if _thread_hint(cfg, it):
+            it["suggest_thread"] = True
+    return items
+
+
+def _limits(cfg, store: Store, now: float) -> dict | None:
+    from roche import guard
+
+    st = store.read().state
+    out = {}
+    if cfg["daily_wake_limit"]:
+        out.update(wakes_today=guard.wakes_today(cfg, st, now),
+                   daily_wake_limit=cfg["daily_wake_limit"])
+    until = guard.muted_until(st, now)
+    if until:
+        out["muted_minutes_left"] = int((until - now) // 60) + 1
+    return out or None
 
 
 def _emojis(store: Store, items: list[dict]) -> dict:
@@ -277,8 +351,12 @@ def tick(*, dry: bool = False, now: float | None = None,
             if dry:
                 items = [it for it in tx.queue if it.get("lease_until", 0) <= now]
             else:
-                tx.drop_stale(cfg["stale_seconds"], now)
+                tx.drop_stale(cfg["stale_seconds"], now, keep_missed=cfg["missed_apology"])
                 items = tx.lease_open(cfg["lease_seconds"], now, cfg)
+                if items:
+                    from roche import guard
+
+                    guard.count_wake(cfg, tx, now)
         if items or alerts or time.monotonic() >= deadline:
             break
         # Nothing yet: watch the queue (cheap, lock-free reads) until
@@ -317,8 +395,10 @@ def tick(*, dry: bool = False, now: float | None = None,
     payload = {
         "count": len(items),
         "cli": str(config.PACKAGE_DIR / "bin" / "roche"),
-        "items": _with_memory(cfg, [{k: v for k, v in it.items() if k not in INTERNAL_FIELDS}
-                                    for it in items]),
+        "items": _with_context(cfg, _with_memory(
+            cfg, [{k: v for k, v in it.items() if k not in INTERNAL_FIELDS} for it in items])),
+        # The daily wake limit and a mute, when set.
+        "limits": _limits(cfg, store, now),
         "alerts": alerts,
         # Work besides messages (a persona refresh), in quiet wakes only.
         "tasks": tasks,

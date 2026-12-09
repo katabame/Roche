@@ -331,7 +331,8 @@ class ReportTest(RocheTestCase):
         with mock.patch.object(report, "due", side_effect=[True, False]):
             hook.tick(wait=0)
             hook.tick(wait=0)
-        self.spawn_cli.assert_called_once_with("report", "--send", "--since-mark")
+        reports = [c for c in self.spawn_cli.call_args_list if c.args[0] == "report"]
+        self.assertEqual(reports, [mock.call("report", "--send", "--since-mark")])
 
     def test_text_and_send(self):
         a = queue(self.fake.add(message(TRIGGER_CH, OTHER_ID, "やあ")))
