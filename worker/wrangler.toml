@@ -1,0 +1,22 @@
+# Roche's status page. See README.md in this folder.
+name = "roche-status"
+main = "status-page.js"
+compatibility_date = "2026-12-01"
+
+[[kv_namespaces]]
+binding = "STATUS"
+id = "PUT-THE-KV-NAMESPACE-ID-HERE"   # npx wrangler kv namespace create STATUS
+
+[vars]
+DISCORD_CLIENT_ID = "PUT-THE-APPLICATION-ID-HERE"
+# Who may look: these user ids always, and members of ALLOWED_GUILD_ID
+# with any of ALLOWED_ROLE_IDS (comma-separated; leave both empty for
+# the listed users only).
+ALLOWED_USER_IDS = ""
+ALLOWED_GUILD_ID = ""
+ALLOWED_ROLE_IDS = ""
+
+# Secrets (never in this file):
+#   npx wrangler secret put DISCORD_CLIENT_SECRET
+#   npx wrangler secret put PUSH_SECRET      # the same as Roche's status-push-secret
+#   npx wrangler secret put SESSION_SECRET

@@ -191,6 +191,20 @@ def _run(cfg, found: list[str]) -> int:
         problem("the hook has not run in the last 2 minutes: register hooks/discord-wake.sh "
                 "(see SETUP.md step 5) and enable it")
 
+    sp = cfg["status_push"]
+    if sp["enabled"]:
+        from roche import statuspush
+
+        rec = snap.state.get("status_push") or {}
+        if not statuspush.read_secret():
+            problem("status_push is on but has no secret: `roche status-page --secret-file <file>` "
+                    "(the same value as the Worker's PUSH_SECRET)")
+        elif rec.get("ok") is False:
+            problem(f"the status page could not be sent: {rec.get('error')} "
+                    "(see worker/README.md)")
+        elif rec.get("ok"):
+            ok(f"status page sent {round(now - rec['at'])} s ago")
+
     stuck = [it for it in snap.queue if it.get("wakes", 0) >= 3]
     if stuck:
         problem(f"{len(stuck)} trigger(s) woke a worker 3+ times without an answer: "

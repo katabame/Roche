@@ -171,7 +171,7 @@ hook が1時間ごとに、このリポジトリの追跡ブランチ（通常�
 | 伝言板 | 「〇〇さんに伝えておいて」と頼まれた伝言を、すぐ持ち主に DM します（誰から・どこで・会話へのリンク付き）。日報にも載り、`roche inbox` で一覧できます | `owner_messages`（既定は有効、1人1日3件まで） |
 | あとで返す | 調べものなど時間の要る質問には、まず「ちょっと調べてから返すね」と答え、指定した時間（5分〜24時間）のあとで同じ質問がもう一度 Muse に渡ります。答えは元の発言への返信になります | なし |
 | 反応から学ぶ | Roche の発言に付いたリアクションを数え、喜ばれた発言・いまいちだった発言を週報に載せ、ペルソナの書き直しの材料にします（gateway モード） | `reaction_feedback`（既定 `true`） |
-| 状況ページ | 接続状態、今日の数字、返信までの時間、14日間の推移、最近の呼びかけの行方、デーモンの起動、点検、伝言、反応を1枚の HTML にまとめます。`/roche-config page` で自分にだけ見える形で受け取れます | `roche status-page`（`--send` で DM） |
+| 状況ページ | 接続状態、今日の数字、返信までの時間、14日間の推移、最近の呼びかけの行方、デーモンの起動、点検、伝言、反応を1枚の HTML にまとめます。`/roche-config page` で自分にだけ見える形で受け取れます。Cloudflare Workers に置いて、Discord でログインした持ち主や特定ロールの人だけに見せることもできます（発言の中身は伏せて5分ごとに送る。手順は [worker/README.md](worker/README.md)） | `roche status-page`（`--send` で DM）、`status_push`（既定 オフ） |
 | 会話の流れを覚える | Muse は返信のたびに、そのチャンネルの会話の要約を書き残します。次に起こされたとき、直近の発言と一緒にその要約を受け取るので、話の続きから入れます | `memory`（既定 `true`）、`memory_recap_days`（既定7日で忘れる） |
 | 人ごとのメモ | 「猫を飼っている」「〇〇と呼んでほしい」など、本人が話したことを覚えておきます。DM で聞いたことはその人との DM でしか使いません。本人が「忘れて」と言えば消します | `memory_notes_max`（1人あたり、既定20件） |
 
@@ -189,6 +189,7 @@ roche report --period week   # 週報を表示（month で月報、--send で持
 roche inbox                  # 持ち主への伝言（--all で全部、--clear で消す）
 roche feedback               # Roche の発言へのリアクション（喜ばれた・いまいち）
 roche status-page            # 状況ページを ~/.roche/status.html に作る（--send で DM）
+roche status-page --push     # 発言を伏せた版を status_push.url に送る（--secret-file で送信用の合言葉を登録）
 roche config set routines '[{"name": "朝の挨拶", "time": "07:30", "days": [], "channel_id": "", "prompt": "短く朝の挨拶をする"}, {"name": "週末の振り返り", "time": "20:00", "days": ["sun"], "channel_id": "", "prompt": "この1週間のチャンネルの話題を振り返る"}]'
 roche config set channel_styles.<チャンネルID> "ここでは丁寧に、短めに"   # 空文字で消す
 roche config set daily_wake_limit 50
@@ -211,7 +212,7 @@ roche config set news.times 09:00,21:00     # 間隔ではなく決まった時�
 
 - 使えるのは `owner_ids` の人だけです。Discord 上でも既定ではサーバー管理者にしか表示されず、答えは本人にだけ見えます。
 - `show`：今の設定を見る。`set <設定> <値>`：変える。`reset <設定>`：既定に戻す。`presence`：ステータスを変える（`for: 2h` でその時間だけ、`clear` で一時的なものをやめる）。`mute`：しばらく黙らせる（`for: 2h`、`off` で解除）。`page`：状況ページ（HTML）を自分にだけ見える形で受け取る。`style`：そのコマンドを使ったチャンネルでの話し方を足す（空で消す）。
-- 設定名は入力すると候補が出ます（今の値つき）。変えられるのは、リアクションや気分の頻度、連投まとめと連投待機の秒数、記憶、専用チャンネル、話しかけ、日報、ステータス関係、タイムゾーン、更新の知らせ先、予定の声かけ、スレッド、利用量の上限、荒らし対策、週報・月報、自動点検、伝言、リアクションの集計など 54 項目です。トークン、モード、持ち主、サーバーの指定は Discord からは変えられません。
+- 設定名は入力すると候補が出ます（今の値つき）。変えられるのは、リアクションや気分の頻度、連投まとめと連投待機の秒数、記憶、専用チャンネル、話しかけ、日報、ステータス関係、タイムゾーン、更新の知らせ先、予定の声かけ、スレッド、利用量の上限、荒らし対策、週報・月報、自動点検、伝言、リアクションの集計、状況ページの送信など 56 項目です。トークン、モード、持ち主、サーバーの指定は Discord からは変えられません。
 - 変更は `trace` とは別に `~/.roche/journal.jsonl` に誰が変えたか記録されます。デーモンは再起動なしで新しい設定を使います（`roche config set` での変更も同じ）。
 
 ## 拾われなかった発言を調べる
@@ -324,10 +325,11 @@ cd tests && python3 -m unittest -v test_core test_gateway test_attachments test_
 | `SETUP.md` | Muse が実行するセットアップ手順 |
 | `WORKER.md` | hook で起こされるワーカーの手順と安全規則 |
 | `skill/` | Muse 用スキル |
+| `worker/` | 状況ページを置く Cloudflare Worker（`status-page.js`、`wrangler.toml`、手順書、Node のテスト） |
 | `bin/roche`、`bin/install.sh` | CLI とインストーラ |
 | `hooks/discord-wake.sh` | Muse hook（`$HATCH_HOOK_RUNTIME` の `wake` / `silent` / `log` を使う） |
 | `roche/` | 本体（`gateway.py` 常駐デーモン、`wsclient.py` WebSocket、`rest.py`、`poller.py`、`hook.py`、`store.py`、`triggers.py`、`cli.py`、`doctor.py`、`perms.py` 権限計算、`autostart.py` systemd 登録、`netenv.py` プロキシ、`reactions.py` リアクション、`presence.py` ステータス、`journal.py` トリガーの記録、`updater.py` 更新、`emojis.py` カスタム絵文字、`reminders.py` リマインダー、`initiative.py` 自分から話しかける、`report.py` 日報、`slash.py` スラッシュコマンド、`slash_config.py` Discord からの設定変更、`embeds.py` Embed の組み立て、`persona.py` ペルソナの書き直し、`news.py` ニュースの定期投稿、`memory.py` 会話の要約と人ごとのメモ、`events.py` 予定と誕生日、`missed.py` 取りこぼしのお詫び、`routines.py` 定期投稿、`guard.py` ミュート・利用量の上限・連投・指示の混入、`stats.py` 週報・月報の集計、`inbox.py` 伝言板、`later.py` あとで返す、`feedback.py` リアクションの集計、`statuspage.py` 状況ページ） |
-| `~/.roche/` | 実行時データ：`config.json`、`token`、`queue.json`、`state.json`、`memory.json`（会話の要約と人ごとのメモ）、`journal.jsonl`、`daemon.json`、`daemon.log` |
+| `~/.roche/` | 実行時データ：`config.json`、`token`、`queue.json`、`state.json`、`memory.json`（会話の要約と人ごとのメモ）、`journal.jsonl`、`status-push-secret`（状況ページの送信用の合言葉）、`daemon.json`、`daemon.log` |
 
 ## 参考
 

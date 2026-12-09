@@ -5,6 +5,10 @@ to the owners as a file) and ``/roche-config page`` hands it privately to
 an owner in Discord. No scripts, no outside files: it opens anywhere, in
 light or dark mode. Everything shown is escaped; it holds names and the
 first words of messages, so it is for the owners only.
+
+``redact``: the version that leaves the VM for the web page (statuspush):
+no words of anyone's messages, Roche's own included; names, places,
+kinds and outcomes stay.
 """
 import datetime as dt
 import html
@@ -199,7 +203,7 @@ def collect(cfg, now: float | None = None) -> dict:
     return data
 
 
-def build(cfg, now: float | None = None) -> str:
+def build(cfg, now: float | None = None, redact: bool = False) -> str:
     d = collect(cfg, now)
     cards = []
 
@@ -268,12 +272,14 @@ def build(cfg, now: float | None = None) -> str:
         trs = []
         for tr in reversed(d["traces"]):
             at = presence.local_now(d["cfg"], tr["last_at"])
+            words = "" if redact else f'<td>{e(tr.get("text", ""))}</td>'
             trs.append(f'<tr><td class="num">{e(at.strftime("%H:%M"))}</td>'
                        f'<td>{e(tr.get("kind", "?"))}</td><td>{e(tr.get("channel", ""))}</td>'
-                       f'<td>{e(tr.get("author", ""))}</td><td>{e(tr.get("text", ""))}</td>'
+                       f'<td>{e(tr.get("author", ""))}</td>{words}'
                        f'<td class="{_tone(tr["outcome"])}">{e(tr["outcome"])}</td></tr>')
+        head = "" if redact else "<th>内容</th>"
         body = ('<div class="scroll"><table><thead><tr><th>時刻</th><th>種類</th><th>場所</th><th>相手</th>'
-                "<th>内容</th><th>結果</th></tr></thead><tbody>" + "".join(trs) + "</tbody></table></div>")
+                f"{head}<th>結果</th></tr></thead><tbody>" + "".join(trs) + "</tbody></table></div>")
     else:
         body = '<p class="empty">まだ記録がありません</p>'
     cards.append(_card("最近の呼びかけ", body, wide=True))
@@ -308,8 +314,11 @@ def build(cfg, now: float | None = None) -> str:
     # -- inbox
     if d["inbox"]:
         body = "<ul>" + "".join(
-            f"<li><b>{e(m['from']['name'] or m['from']['id'])}</b>"
-            f'（{e(m["where"])}）: {e(m["text"][:160])}</li>' for m in reversed(d["inbox"])) + "</ul>"
+            f"<li><b>{e(m['from']['name'] or m['from']['id'])}</b>（{e(m['where'])}）"
+            + ("" if redact else f": {e(m['text'][:160])}") + "</li>"
+            for m in reversed(d["inbox"])) + "</ul>"
+        if redact:
+            body += '<p class="meta">伝言の中身は DM と <code>roche inbox</code> で</p>'
     else:
         body = '<p class="empty">この1週間の伝言はありません</p>'
     cards.append(_card("伝言（7日）", body))
@@ -321,6 +330,9 @@ def build(cfg, now: float | None = None) -> str:
             def li(r):
                 reacts = " ".join(f"{k}{v}" for k, v in sorted(r["reactions"].items(),
                                                               key=lambda kv: -kv[1])[:5])
+                if redact:
+                    when = "今日" if not r["days_ago"] else f"{r['days_ago']}日前"
+                    return f"<li>{e(when)}の発言 <span class=\"muted\">{e(reacts)}</span></li>"
                 return f"<li>「{e(r['text'][:90])}」 <span class=\"muted\">{e(reacts)}</span></li>"
             body = f'<p class="meta">{fb["reactions"]}個のリアクション（{fb["with_reactions"]} / ' \
                    f'{fb["messages"]}件の発言）</p>'
@@ -340,9 +352,12 @@ def build(cfg, now: float | None = None) -> str:
         f'<header><h1>Roche の状況</h1><span class="meta">{e(stamp)} 時点・Roche {e(d["version"])}'
         f'・{e(d["mode"])} モード</span></header>'
         f'<div class="grid">{"".join(cards)}</div>'
-        "<footer>このページは作成した時点の様子です。新しくするには <code>roche status-page</code> "
-        "か <code>/roche-config page</code> をもう一度。名前や発言の書き出しを含むので、"
-        "持ち主以外に渡さないでください。</footer></main></body></html>")
+        + ("<footer>Roche が数分おきに送っている状況です。発言の中身は載せていません。</footer>"
+           if redact else
+           "<footer>このページは作成した時点の様子です。新しくするには <code>roche status-page</code> "
+           "か <code>/roche-config page</code> をもう一度。名前や発言の書き出しを含むので、"
+           "持ち主以外に渡さないでください。</footer>")
+        + "</main></body></html>")
 
 
 def send(cfg, client, page: str) -> list[str]:

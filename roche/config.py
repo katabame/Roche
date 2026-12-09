@@ -174,6 +174,9 @@ DEFAULTS: dict = {
     # Count people's reactions to Roche's messages (gateway mode), for the
     # weekly summary and the persona refresh.
     "reaction_feedback": True,
+    # Push the status page (without the words of messages) to a web page
+    # of the owner's (worker/README.md) every every_minutes.
+    "status_push": {"enabled": False, "url": "", "every_minutes": 5},
     # /roche slash commands in the servers (registered by the daemon).
     "slash_commands": True,
     # What the worker remembers between wakes: a recap of each channel's
@@ -449,6 +452,17 @@ def _check_extras(cfg: dict) -> list[str]:
                       '"max_per_person_per_day": 1-50}')
     if not isinstance(cfg.get("reaction_feedback"), bool):
         errors.append("reaction_feedback must be true or false")
+    sp = cfg.get("status_push")
+    if not isinstance(sp, dict) or not isinstance(sp.get("enabled"), bool) \
+            or not isinstance(sp.get("url"), str) or not _int_in(sp.get("every_minutes"), 2, 60):
+        errors.append('status_push must be {"enabled": true/false, "url": "https://...", '
+                      '"every_minutes": 2-60}')
+    elif sp["url"]:
+        from roche import statuspush
+
+        why = statuspush.check_url(sp["url"])
+        if why:
+            errors.append(why)
     return errors
 
 

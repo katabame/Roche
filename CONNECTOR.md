@@ -174,6 +174,10 @@ roche config set reaction_feedback true    # count reactions to Roche's messages
 roche inbox [--all] [--clear]              # messages people left for the owner
 roche feedback [--days 7]                  # which of Roche's messages people liked or not
 roche status-page [--send]                 # the status page as one HTML file (~/.roche/status.html); /roche-config page in Discord
+roche status-page --secret-file <file>     # the push secret (the Worker's PUSH_SECRET), pasted into a file; the file is deleted
+roche status-page --push                   # send the page, without the words of messages, to status_push.url
+roche config set status_push '{"enabled": true, "url": "https://roche-status.<you>.workers.dev", "every_minutes": 5}'
+                                           # the hook then pushes every every_minutes (2-60); see worker/README.md
 roche restart                              # only after mode / auth / bot_user_id / application_id (the daemon reloads the rest itself)
 ```
 

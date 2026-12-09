@@ -147,6 +147,14 @@ def _side_jobs(cfg, store: Store, now: float) -> None:
     except Exception as e:  # noqa: BLE001
         log.info("stats skipped: %s", e)
     try:
+        from roche import statuspush
+
+        if statuspush.due(cfg, store.read().state, now):
+            statuspush.mark_spawned(store, now)  # marked first: one push at a time
+            daemon.spawn_cli("status-page", "--push")
+    except Exception as e:  # noqa: BLE001
+        log.info("status push skipped: %s", e)
+    try:
         st = store.read().state
         doc = st.get("doctor") or {}
         ran_before = (st.get("hook") or {}).get("last_tick")  # else doctor says "no hook"

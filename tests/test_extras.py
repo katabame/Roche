@@ -424,7 +424,7 @@ class DoctorTest(Base):
 
 
 # -- 12. messages for the owner ------------------------------------------------------------
-from roche import feedback, inbox, later, persona, statuspage  # noqa: E402
+from roche import feedback, inbox, later, persona, statuspage, statuspush  # noqa: E402
 
 
 class InboxTest(Base):
@@ -575,3 +575,117 @@ class StatusPageTest(Base):
         self.assertIn("Roche の状況", mine["files"][0]["content"].decode())
         self.assertFalse(theirs["files"])
         self.assertIn("持ち主だけ", shown(theirs["body"]))
+
+
+# -- the status page on the web ----------------------------------------------------------
+class _Receiver:
+    """A local stand-in for the Cloudflare Worker's /push."""
+
+    def __init__(self, status=200):
+        import http.server
+        import threading
+
+        got = self.got = []
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def do_POST(h):
+                body = h.rfile.read(int(h.headers["Content-Length"]))
+                got.append((h.path, dict(h.headers), body))
+                h.send_response(status)
+                h.end_headers()
+                h.wfile.write(b"ok")
+
+            def log_message(h, *a):
+                pass
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+class StatusPushTest(Base):
+    SECRET = "q" * 48
+
+    def setUp(self):
+        super().setUp()
+        self.rx = _Receiver()
+        self.addCleanup(self.rx.close)
+        # never through a proxy from the developer's environment
+        self.enterContext(mock.patch.dict("os.environ", {"NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1"}))
+        set_config(status_push={"enabled": True, "url": self.rx.url, "every_minutes": 5})
+
+    def save_secret(self, value=None):
+        path = config.home() / "pasted-secret"
+        path.write_text((value or self.SECRET) + "\n")
+        return run_cli("status-page", "--secret-file", str(path)), path
+
+    def test_secret_is_moved_into_place_and_never_shown(self):
+        (rc, out, err), path = self.save_secret("short")
+        self.assertNotEqual(rc, 0)
+        self.assertTrue(path.exists())
+        (rc, out, err), path = self.save_secret()
+        self.assertEqual(rc, 0, err)
+        self.assertFalse(path.exists())
+        self.assertNotIn(self.SECRET, out + err)
+        self.assertEqual(statuspush.secret_path().stat().st_mode & 0o777, 0o600)
+
+    def test_push_is_signed_and_has_no_words(self):
+        self.save_secret()
+        m = queue(self.fake.add(message(TRIGGER_CH, OTHER_ID, "ないしょの話だよ")))
+        _, out, _ = run_cli("reply", m["message_id"], "秘密の返事")
+        feedback.react(reaction(json.loads(out)["message_ids"][0], "😂"), BOT_ID, True)
+        m = queue(self.fake.add(message(TRIGGER_CH, OTHER_ID, "伝えて")))
+        run_cli("reply", m["message_id"], "うん", "--message-for-owner", "鍵は植木鉢の下")
+        rc, out, err = run_cli("status-page", "--push")
+        self.assertEqual(rc, 0, err)
+        self.assertTrue(json.loads(out)["ok"])
+        path, headers, body = self.rx.got[-1]
+        self.assertEqual(path, "/push")
+        ts = headers["X-Roche-Timestamp"]
+        self.assertEqual(headers["X-Roche-Signature"], statuspush.sign(self.SECRET, ts, body))
+        page = body.decode()
+        for words in ("ないしょの話", "秘密の返事", "鍵は植木鉢"):
+            self.assertNotIn(words, page)
+        self.assertIn("user03", page)  # names stay
+        self.assertIn("発言の中身は載せていません", page)
+        self.assertNotIn(self.SECRET, page)
+        self.assertIn("ないしょの話", statuspage.build(config.load()))  # the owner's own copy keeps them
+
+    def test_failures_are_recorded_and_doctor_tells(self):
+        rc, out, _ = run_cli("status-page", "--push")
+        self.assertEqual(rc, 1)
+        self.assertIn("no secret", json.loads(out)["error"])
+        self.save_secret()
+        self.rx.close()
+        bad = _Receiver(status=401)
+        self.addCleanup(bad.close)
+        set_config(status_push={"enabled": True, "url": bad.url, "every_minutes": 5})
+        rc, out, _ = run_cli("status-page", "--push")
+        self.assertIn("HTTP 401", json.loads(out)["error"])
+        run_cli("doctor", "--save")
+        self.assertIn("could not be sent", " ".join(Store().read().state["doctor"]["problems"]))
+        self.assertIn("report-status-push-failed", [r.get("event") for r in journal.read()])
+
+    def test_hook_starts_a_push_every_few_minutes(self):
+        hook.tick(wait=0)
+        hook.tick(wait=0)
+        pushes = [c for c in self.spawn_cli.call_args_list if c.args[:2] == ("status-page", "--push")]
+        self.assertEqual(len(pushes), 1)
+        later = time.time() + 6 * 60
+        with mock.patch("time.time", return_value=later):
+            hook.tick(wait=0)
+        pushes = [c for c in self.spawn_cli.call_args_list if c.args[:2] == ("status-page", "--push")]
+        self.assertEqual(len(pushes), 2)
+
+    def test_config_refuses_plain_http_and_slash_cannot_set_the_url(self):
+        errs = config.validate({**config.load(), "status_push": {"enabled": True, "url": "http://evil.example",
+                                                                   "every_minutes": 5}})
+        self.assertTrue(any("https://" in e for e in errs))
+        errs = config.validate({**config.load(), "status_push": {"enabled": True, "url": "https://w.example",
+                                                                   "every_minutes": 1}})
+        self.assertTrue(errs)
+        self.assertNotIn("status_push.url", [k for k, _ in slash_config.SETTINGS])

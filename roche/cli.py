@@ -499,8 +499,19 @@ def cmd_feedback(cfg, args):
 
 def cmd_status_page(cfg, args):
     """The status page: one HTML file, written or DMed to the owners."""
-    from roche import statuspage
+    from roche import statuspage, statuspush
 
+    if args.secret_file:
+        try:
+            statuspush.set_secret_from_file(args.secret_file)
+        except statuspush.PushError as e:
+            raise Usage(str(e)) from None
+        out({"status": "secret saved", "file": str(statuspush.secret_path())})
+        return 0
+    if args.push:
+        rec = statuspush.push(cfg, statuspage.build(cfg, redact=True))
+        out({k: v for k, v in rec.items() if k != "spawned"})
+        return 0 if rec["ok"] else 1
     html = statuspage.build(cfg)
     path = Path(os.path.expanduser(args.out)) if args.out else config.home() / "status.html"
     config.atomic_write(path, html)
@@ -1590,6 +1601,10 @@ def build_parser() -> argparse.ArgumentParser:
     sp = add("status-page", cmd_status_page, "write the status page (HTML), or --send it")
     sp.add_argument("--out", metavar="PATH", help="where to write it (default ~/.roche/status.html)")
     sp.add_argument("--send", action="store_true", help="DM it to the owners as a file")
+    sp.add_argument("--push", action="store_true",
+                    help="send it, without the words of messages, to status_push.url")
+    sp.add_argument("--secret-file", metavar="PATH",
+                    help="the push secret, pasted into a file (deleted after)")
     sp = add("events", cmd_events, "plans and birthdays Roche keeps")
     sp.add_argument("--user", metavar="ID")
     sp.add_argument("--cancel", metavar="EVENT_ID")
