@@ -372,8 +372,9 @@ class RocheTestCase(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
 
-async def start_connect_proxy(log: list, *, refuse: bool = False):
-    """An HTTP proxy that only does CONNECT, recording each request head."""
+async def start_connect_proxy(log: list, *, refuse: bool = False, password: str | None = None):
+    """An HTTP proxy that only does CONNECT, recording each request head.
+    With ``password``, only Basic credentials with it get through (407)."""
 
     async def pipe(r, w):
         try:
@@ -394,6 +395,17 @@ async def start_connect_proxy(log: list, *, refuse: bool = False):
             await writer.drain()
             writer.close()
             return
+        if password is not None:
+            import base64
+
+            ok = any(line.lower().startswith("proxy-authorization: basic ")
+                     and base64.b64decode(line.split()[-1]).decode().endswith(":" + password)
+                     for line in head.split("\r\n"))
+            if not ok:
+                writer.write(b"HTTP/1.1 407 Proxy Authentication Required\r\n\r\n")
+                await writer.drain()
+                writer.close()
+                return
         host, port = target.rsplit(":", 1)
         up_r, up_w = await asyncio.open_connection(host, int(port))
         writer.write(b"HTTP/1.1 200 Connection established\r\n\r\n")

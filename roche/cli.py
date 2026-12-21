@@ -1373,6 +1373,14 @@ def cmd_netcheck(cfg, args):
     print(f"saved for systemd ({netenv.env_path()}): "
           + ("same as this shell" if saved == env else
              ("missing" if not saved else "DIFFERENT from this shell")))
+    # The settings the daemon can choose from (netenv.choose), each tried.
+    here = netenv.snapshot()
+    for source, values in netenv.candidates():
+        netenv.apply(values)
+        why = netenv.probe("discord.com", 443)
+        print(f"{'OK' if why is None else 'FAIL'}: proxy settings from {source}"
+              + ("" if why is None else f": {why[:120]}"))
+    netenv.apply(here)
 
     def rest_try(proxy):
         handler = urllib.request.ProxyHandler({"https": proxy} if proxy else {})
@@ -1735,8 +1743,25 @@ def parse_args(argv):
     return args
 
 
+# Commands whose environment is not the worker's shell (see netenv.remember).
+NOT_SHELL = {"run-gateway", "hook-tick"}
+
+
+def _remember_shell_proxy(argv) -> None:
+    from roche import netenv
+
+    cmd = next((a for a in (argv if argv is not None else sys.argv[1:]) if not a.startswith("-")), "")
+    if cmd in NOT_SHELL or os.environ.get("ROCHE_SPAWNED"):
+        return
+    try:
+        netenv.remember("shell")
+    except OSError:
+        pass
+
+
 def main(argv=None) -> int:
     args = parse_args(argv)
+    _remember_shell_proxy(argv)
     try:
         cfg = config.load()
         rc = args.fn(cfg, args)

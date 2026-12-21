@@ -167,3 +167,137 @@ class AutostartEnvTest(RocheTestCase):
             gateway.write_status(state="ready", pid=4242)
             hook.tick(wait=0)
         self.assertEqual(autostart.unit_path().read_text(), autostart.unit_text())
+
+
+# -- proxy credentials that change (the Muse VM since 2026-12) ------------------------------
+class CredentialChoiceTest(RocheTestCase):
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(setattr, netenv, "FOLLOW", False)
+        self.addCleanup(setattr, netenv, "_start_snapshot", {})
+        saved = {k: os.environ[k] for k in netenv.VARS if k in os.environ}
+        self.addCleanup(netenv.apply, saved)
+
+    def proxy_env(self, purl, password):
+        return {"HTTPS_PROXY": purl.replace("http://", f"http://muse:{password}@"), "NO_PROXY": ""}
+
+    def test_remember_keeps_one_private_entry_per_source(self):
+        self.assertFalse(netenv.remember("shell", {"PATH": "/bin"}))  # no proxy: nothing kept
+        self.assertTrue(netenv.remember("shell", {"HTTPS_PROXY": "http://a:1@p:3128"}, now=10))
+        self.assertFalse(netenv.remember("shell", {"HTTPS_PROXY": "http://a:1@p:3128"}, now=20))
+        self.assertTrue(netenv.remember("hook", {"HTTPS_PROXY": "http://a:2@p:3128"}, now=30))
+        self.assertEqual(os.stat(netenv.sources_path()).st_mode & 0o777, 0o600)
+        self.assertEqual([s for s, _ in netenv.candidates()], ["hook", "shell"])  # newest first
+        self.assertEqual([s for s, _ in netenv.candidates("shell")], ["shell", "hook"])
+        self.assertEqual(netenv.shape({"HTTPS_PROXY": "http://a:1@p:3128"}),
+                         netenv.shape({"HTTPS_PROXY": "http://b:9@p:3128"}))
+
+    def test_choose_skips_settings_the_proxy_refuses(self):
+        heads = []
+        src = chosen = again = None
+
+        def probe(host, port_=443, timeout=10.0):
+            proxy = netenv.proxy_for(host)
+            try:
+                netenv.connect_tunnel(proxy, host, self.port, timeout).close()
+            except OSError as e:
+                return str(e)
+            return None
+
+        async def run():
+            nonlocal src, chosen, again
+            proxy, purl = await start_connect_proxy(heads, password="good")
+            target = await asyncio.start_server(lambda r, w: w.close(), "127.0.0.1", 0)
+            self.port = target.sockets[0].getsockname()[1]
+            netenv.remember("shell", self.proxy_env(purl, "good"), now=1)
+            netenv.remember("hook", self.proxy_env(purl, "stale"), now=2)
+            with mock.patch.object(netenv, "probe", probe):
+                src = await asyncio.to_thread(netenv.choose, "127.0.0.1")
+            chosen = os.environ.get("HTTPS_PROXY", "")
+            again = netenv.candidates()[0][0]
+            proxy.close()
+            target.close()
+
+        asyncio.run(run())
+        self.assertEqual(src, "shell")
+        self.assertIn(":good@", chosen)
+        self.assertEqual(again, "shell")  # remembered as the one that works
+        self.assertEqual(sum("CONNECT" in h for h in heads), 2)  # stale tried once, then good
+
+    def test_gateway_reconnects_with_fresh_credentials(self):
+        heads = []
+
+        async def main():
+            async def handler(conn, path):
+                await conn.send({"op": 10, "d": {"heartbeat_interval": 45000}})
+                await conn.recv()
+                await conn.send({"op": 0, "s": 1, "t": "READY", "d": {
+                    "session_id": "s", "user": {"id": BOT_ID, "username": "roche"}}})
+                await wait_for(lambda: gw.session_id)
+                gw.stop()
+                await asyncio.sleep(0.5)
+
+            server, url = await start_gateway(handler)
+            proxy, purl = await start_connect_proxy(heads, password="good")
+            # started (by systemd) with stale credentials; the shell's work
+            netenv.remember("shell", self.proxy_env(purl, "good"))
+            with mock.patch.dict(os.environ, self.proxy_env(purl, "stale")):
+                netenv.start_following()
+                gw = gateway.Gateway(config.load(), rest.Client(rest.TokenFileAuth(TOKEN)),
+                                     Store(), TOKEN, gateway_url=url)
+                code = await asyncio.wait_for(gw.run_forever(), 15)
+            server.close()
+            proxy.close()
+            return code, gw
+
+        code, gw = asyncio.run(main())
+        self.assertEqual(code, 0)
+        self.assertEqual(gw.net_source, "shell")
+        self.assertIn(":good@", gw.route)
+        self.assertEqual(gateway.daemon_status().get("proxy_source"), "shell")
+
+    def test_cli_remembers_the_shell_but_not_spawned_or_daemon_runs(self):
+        from roche import cli
+
+        env = {"HTTPS_PROXY": "http://w:shellpw@p:3128"}
+        with mock.patch.dict(os.environ, {**env, "ROCHE_SPAWNED": "1"}):
+            cli._remember_shell_proxy(["status"])
+        self.assertEqual(netenv.candidates(), [])
+        with mock.patch.dict(os.environ, env):
+            os.environ.pop("ROCHE_SPAWNED", None)
+            cli._remember_shell_proxy(["run-gateway"])
+            self.assertEqual(netenv.candidates(), [])
+            cli._remember_shell_proxy(["status"])
+        self.assertEqual(netenv.candidates()[0], ("shell", env))
+
+
+class HookEnvChurnTest(RocheTestCase):
+    extra_config = {"autostart": True}
+
+    def test_changing_credentials_do_not_restart_the_daemon(self):
+        fake = FakeSystem()
+        with mock.patch.object(autostart, "_run", fake), \
+                mock.patch.dict(os.environ, {"HTTPS_PROXY": "http://h:1@proxy:3128"}):
+            autostart.install()
+        gateway.write_status(state="starting", pid=4242)
+        with mock.patch.object(autostart, "_run", fake), \
+                mock.patch.object(daemon, "alive_pid", return_value=4242):
+            for i in range(2, 6):  # a new password every tick
+                with mock.patch.dict(os.environ, {"HTTPS_PROXY": f"http://h:{i}@proxy:3128"}):
+                    hook.tick(wait=0)
+        self.assertEqual(fake.ran("systemctl", "restart"), [])
+        self.assertEqual(netenv.read_env_file()["HTTPS_PROXY"], "http://h:1@proxy:3128")
+        self.assertEqual(netenv.candidates()[0], ("hook", {"HTTPS_PROXY": "http://h:5@proxy:3128"}))
+
+    def test_a_new_proxy_restarts_at_most_once_in_ten_minutes(self):
+        fake = FakeSystem()
+        with mock.patch.object(autostart, "_run", fake), \
+                mock.patch.dict(os.environ, {"HTTPS_PROXY": "http://proxy:3128"}):
+            autostart.install()
+        gateway.write_status(state="reconnecting", pid=4242)
+        with mock.patch.object(autostart, "_run", fake), \
+                mock.patch.object(daemon, "alive_pid", return_value=4242):
+            for host in ("proxy2", "proxy3"):
+                with mock.patch.dict(os.environ, {"HTTPS_PROXY": f"http://{host}:3128"}):
+                    hook.tick(wait=0)
+        self.assertEqual(len(fake.ran("systemctl", "restart")), 1)

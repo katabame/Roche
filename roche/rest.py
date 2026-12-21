@@ -138,6 +138,7 @@ class Client:
             data, content_type = encode_multipart(body or {}, files)
         else:
             data = json.dumps(body).encode() if body is not None else None
+        reselected = False
         for attempt in range(retries + 1):
             req = urllib.request.Request(url, data=data, method=method)
             req.add_header("User-Agent", USER_AGENT)
@@ -166,6 +167,15 @@ class Client:
                 # OSError covers ssl.SSLError and resets while reading the
                 # body; HTTPException an IncompleteRead; ValueError a body
                 # cut short (bad JSON). All are network trouble.
+                from roche import netenv
+
+                if netenv.FOLLOW and not reselected and "407" in str(e):
+                    # The daemon's proxy credentials went stale: pick
+                    # settings that work and send once more. Nothing was
+                    # sent past the proxy, so a POST is safe to repeat.
+                    reselected = True
+                    if netenv.choose(urllib.parse.urlsplit(url).hostname or "discord.com"):
+                        continue
                 if attempt < retries and method == "GET":
                     time.sleep(2 ** attempt + random.random())
                     continue

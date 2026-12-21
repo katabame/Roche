@@ -5,3 +5,6 @@ token
 *.token
 config.json
 !config.example.json
+
+# wrangler state of the status page Worker
+worker/.wrangler/

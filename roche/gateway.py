@@ -116,6 +116,7 @@ class Gateway:
         self.primed: set[str] = set()
         self._typing: dict[str, asyncio.Future] = {}
         self.route = _UNSET  # the proxy URL (or None: direct) that last worked
+        self.net_source = None  # where the proxy settings that work came from (netenv)
         self.presence_sent: dict | None = None
         self._retries: dict[str, int] = {}
         self._tasks: set[asyncio.Task] = set()  # side tasks, kept from the GC
@@ -184,7 +185,18 @@ class Gateway:
         trying the route that worked last time first, then the other."""
         import urllib.parse
 
-        proxy = netenv.proxy_for(urllib.parse.urlsplit(url).hostname or "")
+        parts = urllib.parse.urlsplit(url)
+        host = parts.hostname or ""
+        if netenv.FOLLOW:
+            # The proxy's credentials may have changed since the last
+            # connection: take settings that get through (netenv.choose).
+            port = parts.port or (443 if parts.scheme in ("wss", "https") else 80)
+            source = await asyncio.to_thread(netenv.choose, host, self.net_source, port)
+            if source and source != self.net_source:
+                log.info("proxy settings: using those from %s", source)
+                self.net_source = source
+                await asyncio.to_thread(write_status, proxy_source=source)
+        proxy = netenv.proxy_for(host)
         routes = [proxy, None] if proxy else [None]
         if self.route in routes:
             routes.remove(self.route)
@@ -792,6 +804,10 @@ def run(cfg) -> int:
         log.error("another gateway daemon is running")
         return 4
 
+    netenv.start_following()
+    source = netenv.choose("discord.com")
+    if source:
+        log.info("proxy settings: using those from %s", source)
     token = rest.read_token_file()
     client = rest.Client(rest.TokenFileAuth(token))
     store = Store(home)
@@ -806,6 +822,7 @@ def run(cfg) -> int:
     write_status(state="starting", pid=os.getpid(), started=now, boot=boot,
                  fatal=None, fatal_at=None, starts=starts, launch_request=None)
     gw = Gateway(cfg, client, store, token)
+    gw.net_source = source
 
     async def main() -> int:
         loop = asyncio.get_running_loop()

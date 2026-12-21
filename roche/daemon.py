@@ -80,7 +80,7 @@ def spawn_cli(*args: str) -> None:
          "from roche.cli import main; sys.exit(main(sys.argv[1:]))",
          str(config.PACKAGE_DIR), *args],
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        start_new_session=True, close_fds=True, env=dict(os.environ))
+        start_new_session=True, close_fds=True, env={**os.environ, "ROCHE_SPAWNED": "1"})
 
 
 def note_launch(by: str) -> None:

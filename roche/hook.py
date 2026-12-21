@@ -281,7 +281,13 @@ def _heal_autostart(hs: dict, boot: str, dry: bool) -> list[str]:
     snap = netenv.snapshot()
     if snap:
         try:
-            env_changed = netenv.write_env_file(snap)
+            netenv.remember("hook")
+            # The hook's proxy credentials change every few seconds: only
+            # a different proxy (or CA) is a change worth acting on. The
+            # daemon picks working credentials itself (netenv.choose).
+            saved = netenv.read_env_file()
+            if not saved or netenv.shape(saved) != netenv.shape(snap):
+                env_changed = netenv.write_env_file(snap)
         except OSError as e:
             alerts.append(f"Could not save the network settings for autostart: {e}")
     path = autostart.unit_path()
@@ -301,7 +307,9 @@ def _heal_autostart(hs: dict, boot: str, dry: bool) -> list[str]:
                               "Run `roche autostart install`, or "
                               "`roche config set autostart false`.")
                 return alerts
-    if env_changed and path.exists() and daemon.status().get("state") != "ready":
+    if env_changed and path.exists() and daemon.status().get("state") != "ready" \
+            and time.time() - hs.get("env_restart_at", 0) > 600:
+        hs["env_restart_at"] = time.time()  # never a restart loop
         try:
             daemon.note_launch("hook (network settings changed)")
             autostart.restart_service()
