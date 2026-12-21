@@ -20,7 +20,7 @@ Roche は Muse（muse.ai）のカスタムコネクタです。Muse の VM に�
 ## Muse VM の事情（実機で確認済み）
 
 - 外への通信は HTTP プロキシ `hatch-egress-proxy:3128` 経由のみ（TLS 傍受あり。CA は `/run/hatch/egress-tls/ca-bundle.pem`）。`roche/netenv.py` が扱う。
-- 2026-12-21 から、プロキシの認証情報は hook とワーカーのシェルで違い、hook のものは数秒ごとに変わって、systemd のデーモンでは 407 になる（シェルのものは通る）。そのため、シェルや hook から動いた roche は自分の設定を `~/.roche/proxies.json` に残し（`netenv.remember`）、デーモンは接続のたびに通る設定を選ぶ（`netenv.choose`、407 の REST も選び直して1回だけ送り直す）。hook は認証情報だけの変化では env ファイルを書き換えず、デーモンの再起動も10分に1回まで（再起動ループの再発防止）。`roche netcheck` で候補ごとに通るか分かる。
+- プロキシの認証情報（`http://<認証情報>@hatch-egress-proxy:3128`）は `/etc/environment` や `/etc/profile.d/hatch-egress.sh` には無く（ホスト名だけ）、Muse の基盤がシェルと hook の実行ごとに環境変数へ注入する。hook のものは実行のたびに変わる。2026-12-21 の VM 切り替えの直後（`/etc` の2ファイルが 19:43、`/run/hatch` が 19:49 に作り直された）は、保存済みの認証情報がしばらく 407 になり、hook が設定の変化のたびにデーモンを再起動して約9秒周期の再起動ループになった。0.17.1 で、シェルや hook から動いた roche が設定を `~/.roche/proxies.json` に残し（`netenv.remember`）、デーモンが接続のたびに通る設定を選ぶ（`netenv.choose`）ようにした。hook は認証情報だけの変化では env ファイルを書き換えず、再起動も10分に1回まで。19:55 に起動時の設定（start）で接続でき、注入された認証情報は実行が終わった後も少なくとも数分は通ることを確かめた。`roche netcheck` で候補ごとに通るか分かる。
 - UDP は使えない（EPERM）。音声通話・Music Bot は不可。
 - VM 再起動で `/etc` が消える。systemd ユニットは hook が再登録する（`hook._heal_autostart`）。
 - Muse は別の VM に切り替えることがある。新しい VM は先に起動して待機し、ホームと hook が使えるようになるのは後（2026-12-08 の例では前の VM の停止から約10分）。その間は Roche 側からは何もできない。オフラインの内訳は `roche status` の `recent_starts[].offline_split` で分かる（hook がその VM で初めて動いた時刻 `boot_seen` と、起動を頼んだ主体 `launch_request` から計算）。
